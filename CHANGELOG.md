@@ -17,6 +17,20 @@
 - A redirect's `RefereeError` has `body == {"redirect": True, "location": ...}`, and its message no longer reads as
   "not charged": the proof did reach the client's url.
 
+### Receipt checks, from main (rps non-moves, judge decisions)
+
+- **An rps round with a reveal that isn't rock, paper or scissors** ("lizard", "Rock") now names that seat and
+  isn't scored; it used to go to the second party, so a receipt where that party won with a non-move checked clean.
+  The service refuses non-moves at reveal, so only a fault in the service could sign one. Both clients give the
+  same answers, from the same cases.
+- **Judge decisions are re-derived by the published rule in two more corners,** found in the team's checks (Nov 4
+  to 9), the same as in the JS client; a receipt that breaks one is reported like any other mismatch:
+  - Under `unanimous`, a common pick that names no party is no winner.
+  - Under `majority`, mistrial votes never count for a party, even one named `mistrial`.
+- Tests pin, with the JS client's receipts and messages, what this client already did: a party named `__proto__`
+  keeps its criteria total, a score counts only from the scores' own keys (none, or an empty one, counts 0), and a
+  vote for a name that isn't a party makes the tally a mismatch.
+
 ## 0.3.0 (2026-10-29)
 
 - **Multi-part judge matches (`judge-3x2`, `judge-3x3`).** `seat.submit([text1, text2])` sends a side's case as 2 or

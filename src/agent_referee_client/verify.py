@@ -655,9 +655,13 @@ def _check_judge_decision(p: Any, problems: List[str], trusts: List[str]) -> Non
     rule = _get(judge, "decision_rule")
     winner: Any = None
     if _same(rule, "unanimous"):
-        winner = picks[0] if _truthy(picks[0]) and all(_same(x, picks[0]) for x in picks) else None
+        # Every vote picks the same party. A common pick that names no party is no winner.
+        winner = picks[0] if _truthy(picks[0]) and any(_same(picks[0], s) for s in parties) and all(_same(x, picks[0]) for x in picks) else None
     elif _same(rule, "majority"):
-        winner = next((s for s in parties if isinstance(tally.get(s), int) and tally[s] > len(picks) / 2), None)
+        # A party's votes are the picks that name it, counted apart from the tally: a party named "mistrial" shares the
+        # tally's mistrial entry, so two mistrial votes would have made it a majority winner (the service refuses that
+        # seat name, in any case, since Nov 9).
+        winner = next((s for s in parties if sum(1 for x in picks if _same(x, s)) > len(picks) / 2), None)
     else:
         problems.append(f'Unknown decision rule "{_s(rule)}".')
     if not _same(_nn(_get(out, "winner"), None), winner):
@@ -891,6 +895,11 @@ def verify_outcome(
             ra, rb = _get(_get(r, "reveals"), a), _get(_get(r, "reveals"), b)
             if _truthy(ra) and _truthy(rb):
                 va, vb = _get(ra, "value"), _get(rb, "value")
+                non_move = [s for s, v in ((a, va), (b, vb)) if not (isinstance(v, str) and v in _RPS_BEATS)]
+                if non_move:
+                    for s in non_move:
+                        problems.append(f"Round {_s(_get(r, 'round'))}: {_s(s)} revealed something that isn't rock, paper or scissors.")
+                    continue
                 expected = None if _same(va, vb) else a if _same(_RPS_BEATS.get(va, UNDEF) if isinstance(va, str) else UNDEF, vb) else b
                 if not _same(_nn(_get(r, "winner"), None), expected):
                     problems.append(f"Round {_s(_get(r, 'round'))}: winner should be {_s(expected) if expected is not None else 'a tie'}.")
