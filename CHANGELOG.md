@@ -20,15 +20,6 @@
 - **The server's new answers** ("Claude models aren't offered as judges for now", 400; "closed for now", 503) reach the caller unchanged as `RefereeError`; a test pins it.
 - **README:** the judges on offer (OpenAI, Google, Mistral), Claude not offered as a judge for now, a verdict is advice for a person to review.
 
-### Redirects keep the saved proof
-
-- **A saved payment proof is kept after a redirect,** as after a 5xx: only a 2xx or a 4xx says what happened to the
-  payment. Before, any status below 500 removed it. (The client has never followed redirects.)
-- **`join()` stops after one recovery attempt when a paid join is redirected,** instead of paying again up to
-  `join_retries` times.
-- A redirect's `RefereeError` has `body == {"redirect": True, "location": ...}`, and its message no longer reads as
-  "not charged": the proof did reach the client's url.
-
 ### Receipt checks, from main (rps non-moves, judge decisions)
 
 - **An rps round with a reveal that isn't rock, paper or scissors** ("lizard", "Rock") now names that seat and
@@ -42,6 +33,15 @@
 - Tests pin, with the JS client's receipts and messages, what this client already did: a party named `__proto__`
   keeps its criteria total, a score counts only from the scores' own keys (none, or an empty one, counts 0), and a
   vote for a name that isn't a party makes the tally a mismatch.
+
+## 0.3.1 (2026-11-28)
+
+- **A saved payment proof is kept after a redirect,** as after a 5xx: only a 2xx or a 4xx says what happened to the
+  payment. Before, any status below 500 removed it. (The client has never followed redirects.)
+- **`join()` stops after one recovery attempt when a paid join is redirected,** instead of paying again up to
+  `join_retries` times.
+- A redirect's `RefereeError` has `body == {"redirect": True, "location": ...}`, and its message no longer reads as
+  "not charged": the proof did reach the client's url.
 
 ## 0.3.0 (2026-10-29)
 
