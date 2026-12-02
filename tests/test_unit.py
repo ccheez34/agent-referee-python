@@ -102,7 +102,7 @@ def test_review_has_no_demo_mode_and_checks_the_tier():
     with pytest.raises(RefereeError, match="no demo mode"):
         AgentReferee(demo=True, transport=Script()).review("Translate hola into English.", "hello")
     with pytest.raises(RefereeError, match="tier must be"):
-        AgentReferee(transport=Script()).review("Translate hola into English.", "hello", tier="review-5")
+        AgentReferee(transport=Script()).review("Translate hola into English.", "hello", tier="review-6")
 
 
 def test_a_paid_review_that_gets_no_answer_says_what_to_do():

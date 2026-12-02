@@ -52,16 +52,30 @@ r = ref.review(task=..., output=..., tier="review-3", panel="rotate")  # $0.20: 
 print(r["result"]["verdict"], r["check"]["ok"], r["payment"]["transaction"])
 ```
 
-- **Prices:** `review` is $0.05 and `review-3` is $0.20. You're charged only if the review completes.
+- **Prices** (Nov 29; `ref.reviewers()` lists the current ones): `review` $0.05, `review-3` $0.20, or $0.50 when
+  `panel` names one model priced above Opus (the list's `stronger_models`; two in one set are refused),
+  `review-3-pro` $0.75, `review-5` $1.00. The client pays the price the service asks, never above `max_micro`.
+  You're charged only if the review completes.
 - **The cap:** `max_micro` is in USDC's smallest unit (1,000,000 = $1) and has no default. A price above it is
   refused before anything is signed.
 - **The wallet:** use a dedicated one with a few dollars of USDC on Base. Load the key from a file or a secret store,
   never from source code.
 - **Choosing reviewers:** `panel` is `"rotate"` (one model per AI company, drawn at random), a list of model ids (1
-  for `review`, 3 for `review-3`), or up to 5 such lists, one drawn at random. `ref.reviewers()` lists the models.
+  for `review`, 3 for `review-3` and `review-3-pro`, 5 for `review-5`), or up to 5 such lists, one drawn at random.
+  `ref.reviewers()` lists the models.
   A light model (Claude Haiku) can't review long inputs: past `reviewers()["long_inputs"]`, a request naming one is
   refused before payment, and `"rotate"` leaves it out by itself.
 - **Timeouts:** the client waits up to 330 s, because a slow provider can stretch a review to about 300 s.
+
+## Top models and five reviewers (`review-3-pro`, `review-5`)
+
+- **`review-3-pro`:** the top models from three AI companies (by default Claude Fable 5.2, GPT-6 Astra and Gemini 4
+  Carbon); 2 of 3 decide, else `split`.
+- **`review-5`:** five reviewers from five AI companies; 3 of 5 decide, else `split`.
+- **Both are paid only** (no free allowance; `free=True` is refused before anything is sent), and **not open to
+  everyone yet:** the service opens them to team allowances first and refuses other requests before any payment.
+- **Their receipts are checked** like the others, plus: the tier's number of votes, the majority rule, reviewers from
+  different AI companies, and `unanimous` against the votes, with the same messages as the JS client 0.12.0.
 
 ## Multi-part review (`review-3x2`, `review-3x3`)
 

@@ -50,7 +50,9 @@ JOIN_PATH = {
     "judge-3x3": "/join/judge-3x3",
 }
 JUDGE_MULTI_PIECES = {"judge-3x2": 2, "judge-3x3": 3}
-REVIEW_TIERS = ["review", "review-3", "review-3x2", "review-3x3"]
+REVIEW_TIERS = ["review", "review-3", "review-3-pro", "review-5", "review-3x2", "review-3x3"]
+#: Single-output tiers with no free allowance: paid only, and open to team allowances first until the service opens them.
+PAID_ONLY = ("review-3-pro", "review-5")
 MULTI_PIECES = {"review-3x2": 2, "review-3x3": 3}
 MOVES = ["rock", "paper", "scissors"]
 
@@ -606,12 +608,19 @@ class AgentReferee:
     ) -> Dict[str, Any]:
         """Sealed review: independent AI reviewers check one agent's ``output`` against the ``task`` it was given.
 
-        ``tier`` is "review" (one reviewer, $0.05) or "review-3" (three reviewers from three AI companies, majority
-        verdict, $0.20). Paid over x402 with this client's payer, charged only if the review completes.
+        ``tier`` is "review" (one reviewer), "review-3" (three reviewers from three AI companies, majority verdict;
+        one model priced above Opus may be named in ``panel``, at review-3's plus price), "review-3-pro" (the top
+        models from three AI companies, by default Claude Fable 5.2, GPT-6 Astra and Gemini 4 Carbon; 2 of 3 decide,
+        else "split") or "review-5" (five reviewers from five AI companies, 3 of 5 decide, else "split").
+        review-3-pro and review-5 are paid only, and open to team allowances first: until the service opens them,
+        it refuses other requests before any payment. Paid over x402 with this client's payer, at the price the
+        service asks (``reviewers()`` lists the current prices; on Nov 29: $0.05, $0.20 or $0.50 with the plus,
+        $0.75, $1.00), never above the payer's ``max_micro``; charged only if the review completes.
         ``free=True`` uses one of today's free reviews instead (3 single and 1 review-3 per address per UTC day,
         inside a budget shared by everyone): no payer needed and nothing is ever charged.
 
-        ``panel``: "rotate", a list of model ids (1 for review, 3 for review-3), or a list of up to 5 such lists.
+        ``panel``: "rotate", a list of model ids (1 for review, 3 for review-3 and review-3-pro, 5 for review-5), or a
+        list of up to 5 such lists.
 
         Multi-part: ``tier="review-3x2"`` or ``"review-3x3"`` takes the work as ``pieces`` (2 or 3 dicts
         ``{"name"?: str, "text": str}``, up to 12,000 characters each, 36,000 in all) instead of ``output``. Three
@@ -639,6 +648,8 @@ class AgentReferee:
         else:
             if pieces is not None:
                 raise RefereeError(f"pieces are for the multi-part tiers (review-3x2, review-3x3); {tier} takes one output. Nothing was sent.", 400, {})
+            if free and tier in PAID_ONLY:
+                raise RefereeError(f"{tier} has no free allowance; it's paid only. Nothing was sent.", 400, {})
             if not isinstance(output, str):
                 raise RefereeError(f"{tier} needs the output to review. Nothing was sent.", 400, {})
             problem = self._long_input_problem(task, output, panel)

@@ -35,7 +35,7 @@ JUDGE_TIERS = ["judge", "judge-2", "judge-3", "judge-3x2", "judge-3x3"]
 JUDGE_MULTI_PIECES = {"judge-3x2": 2, "judge-3x3": 3}
 JUDGE_FORMAT = "judge-multi-v1"
 JUDGE_MULTI_FORMAT_VERSION = "agent-referee-judge-v5-multi"
-_REVIEW_SIZE = {"review": 1, "review-3": 3, "review-3x2": 3, "review-3x3": 3}
+_REVIEW_SIZE = {"review": 1, "review-3": 3, "review-3-pro": 3, "review-5": 5, "review-3x2": 3, "review-3x3": 3}
 _RPS_BEATS = {"rock": "scissors", "paper": "rock", "scissors": "paper"}
 
 
@@ -406,6 +406,18 @@ def verify_review_outcome(
                 problems.append(f"Vote {i + 1} is missing issues_dropped (always present in a multi-part receipt).")
         if _same(_get(p, "funding"), "free"):
             problems.append("Multi-part reviews are paid only, but this receipt says it was free.")
+        if votes:
+            first = _get(votes[0], "verdict")
+            if not _same(_get(_get(p, "result"), "unanimous"), all(_same(_get(v, "verdict"), first) for v in votes)):
+                problems.append("The receipt's unanimous flag doesn't match the votes.")
+    if _get(p, "tier") in ("review-5", "review-3-pro"):
+        # review-5: five reviewers from five AI companies, 3 of 5 decide; review-3-pro: three from three, 2 of 3. The
+        # service never signs fewer votes than the tier's size. The same checks and messages as the JS client 0.12.0.
+        t = _get(p, "tier")
+        if not _same(_get(reviewers, "decision_rule"), "majority"):
+            problems.append(f"A {t} is decided by majority; this receipt names another rule.")
+        if len({_company(m) for m in models}) != len(models):
+            problems.append(f"The reviewers aren't from {'five' if t == 'review-5' else 'three'} different AI companies.")
         if votes:
             first = _get(votes[0], "verdict")
             if not _same(_get(_get(p, "result"), "unanimous"), all(_same(_get(v, "verdict"), first) for v in votes)):

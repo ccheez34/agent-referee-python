@@ -1,6 +1,18 @@
 # Changelog
 
-## 0.4.0 (unreleased; release candidate on release-0.4.0-rc)
+## 0.4.0 (unreleased)
+
+### `review-3-pro` and `review-5`
+- **`ref.review(task, output, tier="review-3-pro")`** asks for the top models from three AI companies (by default
+  Claude Fable 5.2, GPT-6 Astra and Gemini 4 Carbon), 2 of 3 decide, else `split`; **`tier="review-5"`** for five
+  reviewers from five companies, 3 of 5 decide. Both are paid only: `free=True` and `pieces` are refused before
+  anything is sent. The service opens them to team allowances first and refuses other requests before payment.
+- **Their receipts are checked:** the tier's number of votes, the majority rule, reviewers from different AI
+  companies, and `unanimous` against the votes. Tested against the server's signed vectors (13 for each tier, the same
+  files as the JS client 0.12.0: `tests/review5-vectors.json`, `tests/review3pro-vectors.json`), with the JS client's
+  messages word for word.
+- **Docs:** the Nov 29 prices (review $0.05, review-3 $0.20 or $0.50 with one model priced above Opus, review-3-pro
+  $0.75, review-5 $1.00); the client pays the price the service asks, never above the payer's `max_micro`.
 
 ### Judge tiers without Claude (the client side of the judge spec, §9)
 - **The advisory note:** judge receipts now carry the service's own sentence (`advisory`) and `human_review: "required"` in the signed part. The client already verified them (canonical JSON covers new fields); now `verify_outcome` also returns `advisory` and `human_review`, lists the receipt's own sentence and a review line in `trusts`, and the new `judge_advisory(doc)` reads both from a receipt, a payload or a match status.
