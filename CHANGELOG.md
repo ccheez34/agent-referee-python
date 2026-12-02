@@ -1,6 +1,26 @@
 # Changelog
 
-## Unreleased (branch judge-party-and-own-keys)
+## 0.4.0 (unreleased)
+
+### `review-3-pro` and `review-5`
+- **`ref.review(task, output, tier="review-3-pro")`** asks for the top models from three AI companies (by default
+  Claude Fable 5.2, GPT-6 Astra and Gemini 4 Carbon), 2 of 3 decide, else `split`; **`tier="review-5"`** for five
+  reviewers from five companies, 3 of 5 decide. Both are paid only: `free=True` and `pieces` are refused before
+  anything is sent. The service opens them to team allowances first and refuses other requests before payment.
+- **Their receipts are checked:** the tier's number of votes, the majority rule, reviewers from different AI
+  companies, and `unanimous` against the votes. Tested against the server's signed vectors (13 for each tier, the same
+  files as the JS client 0.12.0: `tests/review5-vectors.json`, `tests/review3pro-vectors.json`), with the JS client's
+  messages word for word.
+- **Docs:** the Nov 29 prices (review $0.05, review-3 $0.20 or $0.50 with one model priced above Opus, review-3-pro
+  $0.75, review-5 $1.00); the client pays the price the service asks, never above the payer's `max_micro`.
+
+### Judge tiers without Claude (the client side of the judge spec, §9)
+- **The advisory note:** judge receipts now carry the service's own sentence (`advisory`) and `human_review: "required"` in the signed part. The client already verified them (canonical JSON covers new fields); now `verify_outcome` also returns `advisory` and `human_review`, lists the receipt's own sentence and a review line in `trusts`, and the new `judge_advisory(doc)` reads both from a receipt, a payload or a match status.
+- **`tests/multi-judge-vectors.json`** is the server's regenerated file (agent-referee-server `735a531`): a non-Claude panel, both fields on every case, a new signing key. All 20 cases still pass.
+- **The server's new answers** ("Claude models aren't offered as judges for now", 400; "closed for now", 503) reach the caller unchanged as `RefereeError`; a test pins it.
+- **README:** the judges on offer (OpenAI, Google, Mistral), Claude not offered as a judge for now, a verdict is advice for a person to review.
+
+### Receipt checks, from main (rps non-moves, judge decisions)
 
 - **An rps round with a reveal that isn't rock, paper or scissors** ("lizard", "Rock") now names that seat and
   isn't scored; it used to go to the second party, so a receipt where that party won with a non-move checked clean.
@@ -13,6 +33,15 @@
 - Tests pin, with the JS client's receipts and messages, what this client already did: a party named `__proto__`
   keeps its criteria total, a score counts only from the scores' own keys (none, or an empty one, counts 0), and a
   vote for a name that isn't a party makes the tally a mismatch.
+
+## 0.3.1 (2026-11-28)
+
+- **A saved payment proof is kept after a redirect,** as after a 5xx: only a 2xx or a 4xx says what happened to the
+  payment. Before, any status below 500 removed it. (The client has never followed redirects.)
+- **`join()` stops after one recovery attempt when a paid join is redirected,** instead of paying again up to
+  `join_retries` times.
+- A redirect's `RefereeError` has `body == {"redirect": True, "location": ...}`, and its message no longer reads as
+  "not charged": the proof did reach the client's url.
 
 ## 0.3.0 (2026-10-29)
 
