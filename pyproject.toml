@@ -9,7 +9,7 @@ description = "Python client for Agent Referee (agentreferee.ai): sealed review 
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{ name = "ccheez34", email = "hello@agentreferee.ai" }]
+authors = [{ name = "Agent Referee LLC", email = "hello@agentreferee.ai" }]
 requires-python = ">=3.9"
 dependencies = ["cryptography>=41"]
 keywords = ["ai-agents", "x402", "multi-agent", "ai-judge", "ai-review", "llm-as-judge", "receipts", "commit-reveal", "usdc", "base"]
