@@ -35,7 +35,7 @@ JUDGE_TIERS = ["judge", "judge-2", "judge-3", "judge-3x2", "judge-3x3"]
 JUDGE_MULTI_PIECES = {"judge-3x2": 2, "judge-3x3": 3}
 JUDGE_FORMAT = "judge-multi-v1"
 JUDGE_MULTI_FORMAT_VERSION = "agent-referee-judge-v5-multi"
-_REVIEW_SIZE = {"review": 1, "review-3": 3, "review-3-pro": 3, "review-5": 5, "review-3x2": 3, "review-3x3": 3}
+_REVIEW_SIZE = {"review": 1, "review-3": 3, "review-3-pro": 3, "review-5": 5, "review-3x2": 3, "review-3x3": 3, "review-5x3": 5, "review-5x3-max": 5}
 _RPS_BEATS = {"rock": "scissors", "paper": "rock", "scissors": "paper"}
 
 
@@ -241,8 +241,12 @@ def panel_problem(panel: Any, models: List[str], selection: Any) -> Optional[str
 
 
 MULTI_FORMAT = "review-multi-v1"
-#: Multi-part review tiers and how many pieces each takes. Three reviewers from three companies read every piece.
-MULTI_PIECES = {"review-3x2": 2, "review-3x3": 3}
+#: Multi-part review tiers and how many pieces each takes. Three reviewers from three companies read every piece;
+#: on review-5x3 and review-5x3-max, review-5's five do (0.5.0, as the JS client 0.13.0).
+MULTI_PIECES = {"review-3x2": 2, "review-3x3": 3, "review-5x3": 3, "review-5x3-max": 3}
+#: review-5x3-max runs each reviewer at its highest offered effort and records it in ``reviewers.efforts``.
+MULTI5 = ("review-5x3", "review-5x3-max")
+EFFORT_LEVELS = ("low", "medium", "high")
 
 #: Receipt formats this client can check, by kind of receipt. Single-piece receipts have no ``receipt_format`` field;
 #: multi-part reviews are ``review-multi-v1`` and multi-part judge matches ``judge-multi-v1``. Any other format (or a
@@ -355,7 +359,7 @@ def verify_review_outcome(
     is_multi_tier = isinstance(t, str) and t in MULTI_PIECES
     if multi and not is_multi_tier:
         return {"ok": False, "problems": [
-            f"A {MULTI_FORMAT} receipt must be for a multi-part tier (review-3x2 or review-3x3), not {_s(t)[:40]}."], "trusts": trusts}
+            f"A {MULTI_FORMAT} receipt must be for a multi-part tier (review-3x2, review-3x3, review-5x3 or review-5x3-max), not {_s(t)[:40]}."], "trusts": trusts}
     if is_multi_tier and not multi:
         return {"ok": False, "problems": [
             f"A {t} receipt must say receipt_format {MULTI_FORMAT}; this one doesn't, so it can't be checked."], "trusts": trusts}
@@ -399,7 +403,22 @@ def verify_review_outcome(
         if not _same(_get(reviewers, "decision_rule"), "majority"):
             problems.append("A multi-part review is decided by majority; this receipt names another rule.")
         if len({_company(m) for m in models}) != len(models):
-            problems.append("The reviewers aren't from three different AI companies.")
+            problems.append(f"The reviewers aren't from {'five' if _get(p, 'tier') in MULTI5 else 'three'} different AI companies.")
+        # review-5x3-max records each reviewer's effort level and answer room; review-5x3 and the 3-reviewer tiers none.
+        efforts = _get(reviewers, "efforts")
+        if _same(_get(p, "tier"), "review-5x3-max"):
+            if not isinstance(efforts, dict):
+                problems.append("A review-5x3-max receipt records each reviewer's effort (reviewers.efforts); this one doesn't.")
+            else:
+                for m in models:
+                    e = efforts.get(m) if isinstance(m, str) else None
+                    mt = _get(e, "max_tokens")
+                    if not isinstance(e, dict) or _get(e, "level") not in EFFORT_LEVELS or not _is_int(mt) or mt <= 0:
+                        problems.append(f"The effort recorded for {_s(m)[:60]} is missing or malformed.")
+                if any(k not in models for k in efforts):
+                    problems.append("reviewers.efforts names a model that isn't on the panel.")
+        elif _same(_get(p, "tier"), "review-5x3") and efforts is not UNDEF:
+            problems.append("A review-5x3 receipt records no reviewer efforts (only review-5x3-max does); this one does.")
         for i, v in enumerate(votes):
             d = _get(v, "issues_dropped")
             if not (_is_int(d) and d >= 0):

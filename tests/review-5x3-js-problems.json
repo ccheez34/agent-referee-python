@@ -1,0 +1,213 @@
+{
+  "generated_by": "tests/js/gen_5x3_problems.mjs",
+  "client": "agent-referee-client 0.13.0",
+  "cases": {
+    "valid-5x3": {
+      "signed": true,
+      "problems": [],
+      "problems_as_review-5x3": [],
+      "problems_as_review-5x3-max": [
+        "This review is review-5x3, not review-5x3-max."
+      ]
+    },
+    "valid-5x3-max": {
+      "signed": true,
+      "problems": [],
+      "problems_as_review-5x3": [
+        "This review is review-5x3-max, not review-5x3."
+      ],
+      "problems_as_review-5x3-max": []
+    },
+    "split-5x3": {
+      "signed": true,
+      "problems": [],
+      "problems_as_review-5x3": [],
+      "problems_as_review-5x3-max": [
+        "This review is review-5x3, not review-5x3-max."
+      ]
+    },
+    "majority-3-of-5": {
+      "signed": true,
+      "problems": [],
+      "problems_as_review-5x3": [],
+      "problems_as_review-5x3-max": [
+        "This review is review-5x3, not review-5x3-max."
+      ]
+    },
+    "four-votes": {
+      "signed": true,
+      "problems": [
+        "Expected 5 reviewer votes, the receipt has 4.",
+        "The vote tally doesn't match the votes."
+      ],
+      "problems_as_review-5x3": [
+        "Expected 5 reviewer votes, the receipt has 4.",
+        "The vote tally doesn't match the votes."
+      ],
+      "problems_as_review-5x3-max": [
+        "This review is review-5x3, not review-5x3-max.",
+        "Expected 5 reviewer votes, the receipt has 4.",
+        "The vote tally doesn't match the votes."
+      ]
+    },
+    "same-company": {
+      "signed": true,
+      "problems": [
+        "The reviewers aren't from five different AI companies."
+      ],
+      "problems_as_review-5x3": [
+        "The reviewers aren't from five different AI companies."
+      ],
+      "problems_as_review-5x3-max": [
+        "This review is review-5x3, not review-5x3-max.",
+        "The reviewers aren't from five different AI companies."
+      ]
+    },
+    "efforts-on-5x3": {
+      "signed": true,
+      "problems": [
+        "A review-5x3 receipt records no reviewer efforts (only review-5x3-max does); this one does."
+      ],
+      "problems_as_review-5x3": [
+        "A review-5x3 receipt records no reviewer efforts (only review-5x3-max does); this one does."
+      ],
+      "problems_as_review-5x3-max": [
+        "This review is review-5x3, not review-5x3-max.",
+        "A review-5x3 receipt records no reviewer efforts (only review-5x3-max does); this one does."
+      ]
+    },
+    "max-without-efforts": {
+      "signed": true,
+      "problems": [
+        "A review-5x3-max receipt records each reviewer's effort (reviewers.efforts); this one doesn't."
+      ],
+      "problems_as_review-5x3": [
+        "This review is review-5x3-max, not review-5x3.",
+        "A review-5x3-max receipt records each reviewer's effort (reviewers.efforts); this one doesn't."
+      ],
+      "problems_as_review-5x3-max": [
+        "A review-5x3-max receipt records each reviewer's effort (reviewers.efforts); this one doesn't."
+      ]
+    },
+    "max-effort-missing": {
+      "signed": true,
+      "problems": [
+        "The effort recorded for google/gemini-4-carbon is missing or malformed."
+      ],
+      "problems_as_review-5x3": [
+        "This review is review-5x3-max, not review-5x3.",
+        "The effort recorded for google/gemini-4-carbon is missing or malformed."
+      ],
+      "problems_as_review-5x3-max": [
+        "The effort recorded for google/gemini-4-carbon is missing or malformed."
+      ]
+    },
+    "max-effort-bad-level": {
+      "signed": true,
+      "problems": [
+        "The effort recorded for openai/gpt-6-astra is missing or malformed."
+      ],
+      "problems_as_review-5x3": [
+        "This review is review-5x3-max, not review-5x3.",
+        "The effort recorded for openai/gpt-6-astra is missing or malformed."
+      ],
+      "problems_as_review-5x3-max": [
+        "The effort recorded for openai/gpt-6-astra is missing or malformed."
+      ]
+    },
+    "wrong-verdict": {
+      "signed": true,
+      "problems": [
+        "By the majority rule the verdict should be pass."
+      ],
+      "problems_as_review-5x3": [
+        "By the majority rule the verdict should be pass."
+      ],
+      "problems_as_review-5x3-max": [
+        "This review is review-5x3, not review-5x3-max.",
+        "By the majority rule the verdict should be pass."
+      ]
+    },
+    "two-pieces": {
+      "signed": true,
+      "problems": [
+        "A review-5x3 receipt lists 3 pieces; this one lists 2."
+      ],
+      "problems_as_review-5x3": [
+        "A review-5x3 receipt lists 3 pieces; this one lists 2."
+      ],
+      "problems_as_review-5x3-max": [
+        "This review is review-5x3, not review-5x3-max.",
+        "A review-5x3 receipt lists 3 pieces; this one lists 2."
+      ]
+    },
+    "not-majority": {
+      "signed": true,
+      "problems": [
+        "A multi-part review is decided by majority; this receipt names another rule.",
+        "Unknown decision rule \"unanimous\"."
+      ],
+      "problems_as_review-5x3": [
+        "A multi-part review is decided by majority; this receipt names another rule.",
+        "Unknown decision rule \"unanimous\"."
+      ],
+      "problems_as_review-5x3-max": [
+        "This review is review-5x3, not review-5x3-max.",
+        "A multi-part review is decided by majority; this receipt names another rule.",
+        "Unknown decision rule \"unanimous\"."
+      ]
+    },
+    "wrong-tally": {
+      "signed": true,
+      "problems": [
+        "The vote tally doesn't match the votes."
+      ],
+      "problems_as_review-5x3": [
+        "The vote tally doesn't match the votes."
+      ],
+      "problems_as_review-5x3-max": [
+        "This review is review-5x3, not review-5x3-max.",
+        "The vote tally doesn't match the votes."
+      ]
+    },
+    "wrong-unanimous": {
+      "signed": true,
+      "problems": [
+        "The receipt's unanimous flag doesn't match the votes."
+      ],
+      "problems_as_review-5x3": [
+        "The receipt's unanimous flag doesn't match the votes."
+      ],
+      "problems_as_review-5x3-max": [
+        "This review is review-5x3, not review-5x3-max.",
+        "The receipt's unanimous flag doesn't match the votes."
+      ]
+    },
+    "max-effort-bad-max-tokens": {
+      "signed": true,
+      "problems": [
+        "The effort recorded for x-ai/grok-4.7 is missing or malformed."
+      ],
+      "problems_as_review-5x3": [
+        "This review is review-5x3-max, not review-5x3.",
+        "The effort recorded for x-ai/grok-4.7 is missing or malformed."
+      ],
+      "problems_as_review-5x3-max": [
+        "The effort recorded for x-ai/grok-4.7 is missing or malformed."
+      ]
+    },
+    "max-effort-off-panel": {
+      "signed": true,
+      "problems": [
+        "reviewers.efforts names a model that isn't on the panel."
+      ],
+      "problems_as_review-5x3": [
+        "This review is review-5x3-max, not review-5x3.",
+        "reviewers.efforts names a model that isn't on the panel."
+      ],
+      "problems_as_review-5x3-max": [
+        "reviewers.efforts names a model that isn't on the panel."
+      ]
+    }
+  }
+}

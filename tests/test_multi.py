@@ -75,7 +75,7 @@ def test_the_messages_match_the_js_client_word_for_word():
     _, _, p = check(CASES["pieces-swapped"])
     assert p == ["These are the review's pieces, but in a different order."]
     _, _, p = check(CASES["old-tier-name"])
-    assert p == ["A review-multi-v1 receipt must be for a multi-part tier (review-3x2 or review-3x3), not review-3."]
+    assert p == ["A review-multi-v1 receipt must be for a multi-part tier (review-3x2, review-3x3, review-5x3 or review-5x3-max), not review-3."]
 
 
 def test_output_instead_of_pieces_and_no_pieces():
@@ -137,7 +137,7 @@ def test_odd_receipts_are_refused_without_crashing():
     assert not r["ok"] and "Piece 2's record in the receipt is malformed." in r["problems"]
     for tier in ("constructor", "toString", "__proto__"):
         assert verify_review_outcome(dict(p, tier=tier))["problems"] == [
-            f"A review-multi-v1 receipt must be for a multi-part tier (review-3x2 or review-3x3), not {tier}."]
+            f"A review-multi-v1 receipt must be for a multi-part tier (review-3x2, review-3x3, review-5x3 or review-5x3-max), not {tier}."]
     r = verify_review_outcome(dict(p, funding="free"), task=c["given"]["task"], pieces=c["given"]["pieces"])
     assert "Multi-part reviews are paid only, but this receipt says it was free." in r["problems"]
     r = verify_review_outcome(dict(p, result=dict(p["result"], unanimous=True)), task=c["given"]["task"], pieces=c["given"]["pieces"])
