@@ -12,6 +12,11 @@
   code), with the JS client's own answers for each, word for word (`tests/review-5x3-js-problems.json`, from
   `tests/js/gen_5x3_problems.mjs`).
 - **Docs:** the multi-part prices of Dec 4 ($0.45 and $0.60) and the two new tiers.
+- **Four of five:** a five-reviewer receipt where one reviewer gave no answer (its entry `cannot_assess` with
+  `answered: false`) checks out on `review-5`, `review-5x3` and `review-5x3-max`; tested with four receipts made by the
+  service's own code (`tests/four-of-five-vectors.json`).
+- **More tests:** unusual `efforts` shapes and a model that isn't text, each checked against the JS client's own answer
+  (`tests/review-5x3-shape-js-problems.json`).
 
 ## 0.4.0 (unreleased)
 
