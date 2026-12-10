@@ -80,8 +80,9 @@ print(r["result"]["verdict"], r["check"]["ok"], r["payment"]["transaction"])
 ## Multi-part review (`review-3x2`, `review-3x3`, `review-5x3`, `review-5x3-max`)
 
 For work that's too long for one review, or whose parts have to fit together (code and its tests, a spec and its
-implementation), send it as 2 or 3 pieces. Three reviewers from three companies each read **every** piece in one
-call, so they can see problems that span pieces.
+implementation), send it as 2 or 3 pieces. Each reviewer reads **every** piece in one call, so they can see problems
+that span pieces: three reviewers from three companies on `review-3x2` and `review-3x3`, five from five companies on
+`review-5x3` and `review-5x3-max` (exactly 3 pieces).
 
 <!-- not run in tests: needs a funded wallet -->
 ```python

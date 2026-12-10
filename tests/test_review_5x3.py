@@ -114,14 +114,14 @@ SHAPES = json.load(open(os.path.join(HERE, "review-5x3-shape-js-problems.json"),
 
 @pytest.mark.parametrize("c", SHAPES, ids=[c["id"] for c in SHAPES])
 def test_effort_shapes_and_a_model_that_isnt_text_get_the_js_clients_words(c):
-    # efforts empty or null on review-5x3; a list or text on review-5x3-max; a model that isn't text (6.0's T1, T2)
+    # efforts empty or null on review-5x3; a list or text on review-5x3-max; a model that isn't text
     got = verify_review_outcome(copy.deepcopy(c["payload"]), task=c["given"]["task"], pieces=c["given"]["pieces"])
     assert got["ok"] is False
     assert got["problems"] == c["problems"]
 
 
 def test_the_no_network_stand_in_is_the_path_a_request_takes():
-    # 6.0's T3: the refusal test's stand-in must be what a request would reach, or "sent == []" proves nothing
+    # the refusal test's stand-in must be what a request would reach, or "sent == []" proves nothing
     sent = []
 
     def no_net(method, url, headers, body, timeout):
