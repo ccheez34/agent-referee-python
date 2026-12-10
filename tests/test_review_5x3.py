@@ -96,8 +96,7 @@ def test_review_takes_the_new_tiers_with_exactly_3_pieces_and_refuses_output_bef
             sent.append(a)
             raise AssertionError("not reached")
 
-    ref = AgentReferee(url="https://example.invalid", public_keys=[VX["public_key"]])
-    ref._http = NoNet()
+    ref = AgentReferee(url="https://example.invalid", public_keys=[VX["public_key"]], transport=NoNet())
     for tier in ("review-5x3", "review-5x3-max"):
         with pytest.raises(RefereeError, match="takes the work as pieces"):
             ref.review("t" * 20, "x", tier=tier)
@@ -108,3 +107,28 @@ def test_review_takes_the_new_tiers_with_exactly_3_pieces_and_refuses_output_bef
     with pytest.raises(RefereeError, match=r"multi-part tiers \(review-3x2, review-3x3, review-5x3, review-5x3-max\)"):
         ref.review("t" * 20, "x", pieces=[{"text": "a"}], tier="review")
     assert sent == []
+
+
+SHAPES = json.load(open(os.path.join(HERE, "review-5x3-shape-js-problems.json"), encoding="utf-8"))["cases"]
+
+
+@pytest.mark.parametrize("c", SHAPES, ids=[c["id"] for c in SHAPES])
+def test_effort_shapes_and_a_model_that_isnt_text_get_the_js_clients_words(c):
+    # efforts empty or null on review-5x3; a list or text on review-5x3-max; a model that isn't text (6.0's T1, T2)
+    got = verify_review_outcome(copy.deepcopy(c["payload"]), task=c["given"]["task"], pieces=c["given"]["pieces"])
+    assert got["ok"] is False
+    assert got["problems"] == c["problems"]
+
+
+def test_the_no_network_stand_in_is_the_path_a_request_takes():
+    # 6.0's T3: the refusal test's stand-in must be what a request would reach, or "sent == []" proves nothing
+    sent = []
+
+    def no_net(method, url, headers, body, timeout):
+        sent.append(url)
+        raise AssertionError("stop here")
+
+    ref = AgentReferee(url="https://example.invalid", public_keys=[VX["public_key"]], transport=no_net)
+    with pytest.raises(Exception):
+        ref.review("t" * 20, "x", free=True)
+    assert len(sent) == 1 and sent[0].startswith("https://example.invalid/")
