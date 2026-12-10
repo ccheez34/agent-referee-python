@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.5.0 (not yet released)
+
+- **`review-5x3` and `review-5x3-max`,** as the JS client 0.13.0: `ref.review(task, pieces=[...3 pieces], tier="review-5x3")`;
+  review-5's five reviewers each read every piece, majority of five, else `split`; `review-5x3-max` runs each at the
+  highest effort the service offers it. Exactly 3 pieces; `output` and `free=True` are refused before anything is sent.
+- **Their receipts are checked** (`review-multi-v1`): 3 pieces, five votes from five different companies, the majority
+  rule; on `review-5x3-max`, `reviewers.efforts` must name every reviewer with a level (low, medium or high) and a
+  positive whole answer room, and no model off the panel; a `review-5x3` receipt must name none. Tested against the
+  same 17 signed vectors as the JS client 0.13.0 (`tests/review-5x3-vectors.json`, made by the server's own receipt
+  code), with the JS client's own answers for each, word for word (`tests/review-5x3-js-problems.json`, from
+  `tests/js/gen_5x3_problems.mjs`).
+- **Docs:** the multi-part prices of Dec 4 ($0.45 and $0.60) and the two new tiers.
+- **Four of five:** a five-reviewer receipt where one reviewer gave no answer (its entry `cannot_assess` with
+  `answered: false`) checks out on `review-5`, `review-5x3` and `review-5x3-max`; tested with four receipts made by the
+  service's own code (`tests/four-of-five-vectors.json`).
+- **More tests:** unusual `efforts` shapes and a model that isn't text, each checked against the JS client's own answer
+  (`tests/review-5x3-shape-js-problems.json`).
+
 ## 0.4.0 (unreleased)
 
 ### `review-3-pro` and `review-5`

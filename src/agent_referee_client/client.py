@@ -32,7 +32,7 @@ from .verify import (
 
 __all__ = ["AgentReferee", "Seat", "RefereeError", "DEFAULT_URL", "OFFICIAL_URLS", "STATUS_PAGE"]
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 DEFAULT_URL = "https://agentreferee.ai"
 #: Every address the official service answers on. An invite from any of them works with any of them.
@@ -50,10 +50,10 @@ JOIN_PATH = {
     "judge-3x3": "/join/judge-3x3",
 }
 JUDGE_MULTI_PIECES = {"judge-3x2": 2, "judge-3x3": 3}
-REVIEW_TIERS = ["review", "review-3", "review-3-pro", "review-5", "review-3x2", "review-3x3"]
+REVIEW_TIERS = ["review", "review-3", "review-3-pro", "review-5", "review-3x2", "review-3x3", "review-5x3", "review-5x3-max"]
 #: Single-output tiers with no free allowance: paid only, and open to team allowances first until the service opens them.
 PAID_ONLY = ("review-3-pro", "review-5")
-MULTI_PIECES = {"review-3x2": 2, "review-3x3": 3}
+MULTI_PIECES = {"review-3x2": 2, "review-3x3": 3, "review-5x3": 3, "review-5x3-max": 3}
 MOVES = ["rock", "paper", "scissors"]
 
 log = logging.getLogger("agent_referee_client")
@@ -624,7 +624,11 @@ class AgentReferee:
 
         Multi-part: ``tier="review-3x2"`` or ``"review-3x3"`` takes the work as ``pieces`` (2 or 3 dicts
         ``{"name"?: str, "text": str}``, up to 12,000 characters each, 36,000 in all) instead of ``output``. Three
-        reviewers from three companies each read every piece; $0.60 or $0.70, paid only (no free allowance).
+        reviewers from three companies each read every piece; $0.45 or $0.60 on Dec 4, paid only (no free allowance).
+        ``tier="review-5x3"`` or ``"review-5x3-max"`` takes exactly 3 pieces, each read by review-5's five reviewers,
+        majority of five, else "split"; max runs each reviewer at the highest effort the service offers it ($2.50 and
+        $5.00 on Dec 4; the service tests them with its own team first, and until they open, it answers that they
+        aren't open yet, before anything is charged).
 
         Returns the service's answer (``review_id``, ``result`` {verdict, tally, unanimous}, ``votes``, ``receipt``,
         and ``free`` for free reviews) plus ``check`` (signature, exact task and output, panel, recomputed verdict,
@@ -647,7 +651,7 @@ class AgentReferee:
             body = {"task": task, "pieces": list(pieces), "title": title, "criteria": criteria, "panel": panel}
         else:
             if pieces is not None:
-                raise RefereeError(f"pieces are for the multi-part tiers (review-3x2, review-3x3); {tier} takes one output. Nothing was sent.", 400, {})
+                raise RefereeError(f"pieces are for the multi-part tiers (review-3x2, review-3x3, review-5x3, review-5x3-max); {tier} takes one output. Nothing was sent.", 400, {})
             if free and tier in PAID_ONLY:
                 raise RefereeError(f"{tier} has no free allowance; it's paid only. Nothing was sent.", 400, {})
             if not isinstance(output, str):

@@ -445,7 +445,7 @@ def test_review_multi_v1_is_checked_never_passed_on_a_shortcut():
     m = verify_review_outcome(_review_multi(review), task=task, pieces=[{"text": "a"}, {"text": "b"}])
     assert m["ok"] is False and any("issues_dropped" in x for x in m["problems"]), m["problems"]
     old = verify_review_outcome(dict(review, receipt_format="review-multi-v1"), task=task, output=output)
-    assert old["problems"] == ["A review-multi-v1 receipt must be for a multi-part tier (review-3x2 or review-3x3), not review-3."]
+    assert old["problems"] == ["A review-multi-v1 receipt must be for a multi-part tier (review-3x2, review-3x3, review-5x3 or review-5x3-max), not review-3."]
     j = verify_outcome(dict(judge, receipt_format="review-multi-v1"))  # a review format on a match receipt
     assert j["problems"] == [format_msg("review-multi-v1")]
 
