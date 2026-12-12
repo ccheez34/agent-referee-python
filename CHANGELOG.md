@@ -1,6 +1,15 @@
 # Changelog
 
-## 0.5.0 (not yet released)
+## 0.5.1 (not yet released)
+
+- **Weak keys are never trusted.** `verify_signature` now checks each key it is given and skips any that is a
+  small-order point, a non-canonical encoding, a point off the curve, or a point outside the prime-order subgroup. In
+  0.5.0, a caller who passed a small-order key (the identity point, for one) could be shown a receipt nobody signed,
+  because the signature library accepts the signature anyone can make for such a key. The default, the pinned official
+  key, was never affected. The check is the new `weak_key_reason(key)`, in pure Python. Tested against an outside
+  attack's key lists (`tests/weak-keys-vectors.json`) and against small-order and torsion points derived in the tests.
+
+## 0.5.0 (Dec 11, 2026)
 
 - **`review-5x3` and `review-5x3-max`,** as the JS client 0.13.0: `ref.review(task, pieces=[...3 pieces], tier="review-5x3")`;
   review-5's five reviewers each read every piece, majority of five, else `split`; `review-5x3-max` runs each at the

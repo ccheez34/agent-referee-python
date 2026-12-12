@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import binascii
 import copy
+import functools
 import math
 import re
 from typing import Any, Dict, Iterable, List, Optional
@@ -19,6 +20,7 @@ __all__ = [
     "PUBLIC_KEY",
     "REVIEW_VERDICTS",
     "verify_signature",
+    "weak_key_reason",
     "verify_review_outcome",
     "verify_outcome",
     "verify_series",
@@ -154,11 +156,92 @@ def _b64decode(s: str) -> bytes:
     return base64.b64decode(s + "=" * (-len(s) % 4), validate=True)
 
 
+# Ed25519 arithmetic for checking keys (RFC 8032 section 5.1). Pure Python: the signature library checks signatures,
+# but it accepts keys that no one should trust, so the keys are checked here first.
+_P = 2**255 - 19
+_D = (-121665 * pow(121666, _P - 2, _P)) % _P
+_L = 2**252 + 27742317777372353535851937790883648493
+_SQRT_M1 = pow(2, (_P - 1) // 4, _P)
+
+
+def _ed_add(a: tuple, b: tuple) -> tuple:
+    """Adds two points in extended coordinates (X, Y, Z, T); the formula is complete, so it also doubles."""
+    x1, y1, z1, t1 = a
+    x2, y2, z2, t2 = b
+    pa = (y1 - x1) * (y2 - x2) % _P
+    pb = (y1 + x1) * (y2 + x2) % _P
+    pc = 2 * t1 * t2 * _D % _P
+    pd = 2 * z1 * z2 % _P
+    e, f, g, h = pb - pa, pd - pc, pd + pc, pb + pa
+    return (e * f % _P, g * h % _P, f * g % _P, e * h % _P)
+
+
+def _ed_mul(n: int, pt: tuple) -> tuple:
+    q = (0, 1, 1, 0)
+    while n:
+        if n & 1:
+            q = _ed_add(q, pt)
+        pt = _ed_add(pt, pt)
+        n >>= 1
+    return q
+
+
+def _ed_is_identity(pt: tuple) -> bool:
+    x, y, z, _ = pt
+    return x % _P == 0 and (y - z) % _P == 0
+
+
+@functools.lru_cache(maxsize=256)
+def _weak_key_reason(key: str) -> Optional[str]:
+    try:
+        b = _b64decode(key)
+    except (TypeError, ValueError, binascii.Error):
+        return "not base64"
+    if len(b) != 32:
+        return "not 32 bytes"
+    sign = b[31] >> 7
+    y = int.from_bytes(b, "little") & ((1 << 255) - 1)
+    if y >= _P:
+        return "a non-canonical encoding"
+    u = (y * y - 1) % _P
+    v = (_D * y * y + 1) % _P
+    x = u * pow(v, 3, _P) * pow(u * pow(v, 7, _P), (_P - 5) // 8, _P) % _P
+    vx2 = v * x * x % _P
+    if vx2 == (-u) % _P:
+        x = x * _SQRT_M1 % _P
+    elif vx2 != u:
+        return "not a point on the curve"
+    if x == 0 and sign:
+        return "a non-canonical encoding"
+    if x & 1 != sign:
+        x = _P - x
+    pt = (x, y, 1, x * y % _P)
+    if _ed_is_identity(_ed_mul(8, pt)):
+        return "a small-order point"
+    if not _ed_is_identity(_ed_mul(_L, pt)):
+        return "a point outside the prime-order subgroup"
+    return None
+
+
+def weak_key_reason(key: Any) -> Optional[str]:
+    """Why an Ed25519 public key (base64) must not be trusted, or None for a sound key.
+
+    A sound key is a canonical encoding of a point on the curve in its prime-order subgroup. A small-order key lets
+    anyone make a signature that verifies (R the identity, S zero), and the signature library used here accepts such
+    signatures (its verification is cofactorless, as WebCrypto's is), so ``verify_signature`` never trusts a key this
+    refuses. A key with a small-order part added (outside the prime-order subgroup) gives outsiders nothing, but its
+    signatures verify under some libraries' rules and not others', so it is refused too.
+    """
+    if not isinstance(key, str):
+        return "not a string"
+    return _weak_key_reason(key)
+
+
 def verify_signature(doc: Any, public_keys: Iterable[str] = (PUBLIC_KEY,)) -> bool:
     """True if a receipt or step acknowledgment was signed by one of ``public_keys`` (base64 Ed25519 keys).
 
     Offline: no network. Defaults to the pinned official key. This checks who signed the document; the other
-    functions here check what it says.
+    functions here check what it says. A key ``weak_key_reason`` refuses is never trusted.
     """
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -167,7 +250,7 @@ def verify_signature(doc: Any, public_keys: Iterable[str] = (PUBLIC_KEY,)) -> bo
         public_keys = [public_keys]
     if not _truthy(_get(doc, "signature")) or not _truthy(_get(doc, "payload")):
         return False
-    trusted = [k for k in public_keys if k]
+    trusted = [k for k in public_keys if k and weak_key_reason(k) is None]
     named = _get(doc, "public_key")
     candidates = [k for k in trusted if k == named] if _truthy(named) else trusted
     try:
