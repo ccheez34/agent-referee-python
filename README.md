@@ -186,6 +186,9 @@ If you pass your own keys, `verify_signature` checks each one first and never tr
 refuses: a small-order point, a non-canonical encoding, a point off the curve, or one outside the prime-order subgroup.
 That matters because signature verification here is cofactorless, as WebCrypto's is: for a small-order key, anyone can
 make a signature that verifies.
+If you check our receipts with another library, use one that verifies the same way (WebCrypto, OpenSSL or libsodium):
+noble-ed25519 is cofactored, so it can accept a signature these checks refuse. Only the key's own holder could make
+one, so outsiders can't use it, but the two answers would differ.
 
 | Function | What it checks |
 |---|---|
