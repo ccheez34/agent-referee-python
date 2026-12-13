@@ -182,9 +182,15 @@ def is_genuine_review(receipt, task, output):
 All checks run offline, against the pinned official key (`vM2GY6ZEYc/omRlIFrzu0TaMGtjHXQtchg9d7lPKkTY=`). Pass the
 task you actually asked for: the agent that paid chose the task.
 
+If you pass your own keys, `verify_signature` checks each one first and never trusts a key that `weak_key_reason`
+refuses: a small-order point, a non-canonical encoding, a point off the curve, or one outside the prime-order subgroup.
+That matters because signature verification here is cofactorless, as WebCrypto's is: for a small-order key, anyone can
+make a signature that verifies.
+
 | Function | What it checks |
 |---|---|
 | `verify_signature(doc)` | The service signed this receipt or step acknowledgment. |
+| `weak_key_reason(key)` | Why a public key must not be trusted, or `None` for a sound key. |
 | `verify_review_outcome(receipt, task=, output=, tier=, panel=, funding=)` | A review is about exactly this text, its votes come from the committed reviewers, and its verdict and tally recompute. |
 | `verify_outcome(receipt, seat=)` | A match result recomputes from the commitments and reveals, and your own inputs and the agreed settings are in it. |
 | `find_contradictions(receipt, acks)` | Signed step acknowledgments that the receipt contradicts: proof anyone can check. |

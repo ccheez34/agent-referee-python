@@ -35,6 +35,7 @@ from .verify import (
     verify_review_outcome,
     verify_series,
     verify_signature,
+    weak_key_reason,
 )
 
 __all__ = [
@@ -62,6 +63,7 @@ __all__ = [
     "weighted_pick",
     "draw_pick",
     "verify_signature",
+    "weak_key_reason",
     "verify_review_outcome",
     "verify_outcome",
     "verify_series",
