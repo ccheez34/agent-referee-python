@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.1 (not yet released)
+## 0.5.1 (Dec 13, 2026)
 
 - **Weak keys are never trusted.** `verify_signature` now checks each key it is given and skips any that is a
   small-order point, a non-canonical encoding, a point off the curve, or a point outside the prime-order subgroup. In
@@ -8,6 +8,8 @@
   because the signature library accepts the signature anyone can make for such a key. The default, the pinned official
   key, was never affected. The check is the new `weak_key_reason(key)`, in pure Python. Tested against an outside
   attack's key lists (`tests/weak-keys-vectors.json`) and against small-order and torsion points derived in the tests.
+- **The README says which other libraries agree** with these checks (WebCrypto, OpenSSL, libsodium; not noble-ed25519,
+  which is cofactored).
 
 ## 0.5.0 (Dec 11, 2026)
 
