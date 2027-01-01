@@ -14,7 +14,7 @@
 - **A paid seat isn't lost with its answer.** If the answer to a paid `join` and its recovery were both lost, calling
   `join` again paid once more, and the second payment's proof took the first one's place, in memory and in the store: the
   first seat couldn't be recovered any more. Now each proof has a key of its own, and `join` first asks for the seat that
-  the earlier payment claimed. A seat that is recovered while the service still waits for the other side is given back
+  the earlier payment claimed, also after a `join` that was stopped halfway (Ctrl-C, say). A seat that is recovered while the service still waits for the other side is given back
   once the match has begun, by `join` and by `recover_pending`. If the network delivers an old recovery request late, the
   newer token stops working: a recovered seat asks for its token once more then.
 - **A paid review comes back also when it can't be checked.** With `public_keys=None`, a service key that couldn't be

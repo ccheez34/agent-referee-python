@@ -129,6 +129,40 @@ def test_the_answer_and_its_recovery_are_both_lost_and_the_next_join_asks_for_th
     assert s.log[0] == "join proof-2"
 
 
+class Stopped(BaseException):
+    """As Ctrl-C is: no Exception. (A real KeyboardInterrupt that got through would end the whole test run.)"""
+
+
+def stopped(*_):
+    raise Stopped
+
+
+class NotAnOSError(Exception):
+    """How the time-outs of some HTTP libraries come."""
+
+
+def library_error(*_):
+    raise NotAnOSError("read timeout")
+
+
+@pytest.mark.parametrize("join, error", [(stopped, Stopped), (library_error, NotAnOSError)], ids=["Ctrl-C", "an error of the transport's own"])
+def test_a_join_that_is_stopped_after_it_has_paid_is_asked_about_before_the_next_one_pays(join, error):
+    s = Service(join=join, recover=token("again"))
+    with pytest.raises(error):
+        s.ref.join("m1", "alpha")
+    assert s.log == ["join proof-1"] and s.kept == ["proof-1"]
+    assert s.ref.join("m1", "alpha").token == "again"
+    assert s.log == ["join proof-1", "recover proof-1"] and s.wallet.signed == 1 and s.kept == []
+
+
+def test_a_join_that_is_stopped_before_it_has_paid_leaves_nothing_to_ask_about():
+    s = Service()
+    s.wallet.payment_header = stopped
+    with pytest.raises(Stopped):
+        s.ref.join("m1", "alpha")
+    assert s.ref._unsettled == {} and s.kept == [] and s.log == []
+
+
 def test_a_later_join_without_a_payment_of_its_own_still_asks_about_the_earlier_payment():
     begun = []
     s = Service(join=dropped, recover=lambda p: token("again")() if begun else none(), join_retries=0)
@@ -386,6 +420,17 @@ def test_a_store_that_cannot_remove_a_proof_never_costs_the_answer_paid_for():
     assert s.ref.join("m1", "alpha").token == "t1" and s.log == ["join proof-1"]
     back = Service(store=Stuck(), join=dropped, recover=token("again"))
     assert back.ref.join("m1", "alpha").token == "again"
+
+
+def test_a_payer_that_cannot_read_the_settlement_never_costs_the_answer_paid_for():
+    s = Service(review=lambda p: reply({"review_id": "r1"}))
+
+    def settled(headers):
+        raise ValueError("not a settlement")
+
+    s.wallet.settled = settled
+    assert s.ref.join("m1", "alpha").token == "t1" and s.ref.last_settlement is None
+    assert s.ref._call("POST", "/review", {"task": "x"}, pay=True) == {"review_id": "r1"}
 
 
 def test_recover_pending_with_two_proofs_for_one_seat_and_one_that_is_empty():

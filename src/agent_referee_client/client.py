@@ -178,6 +178,7 @@ class AgentReferee:
         http_timeout_s: Per-request timeout (default 330 s: a review can take up to about 300 s). A look at a match, a
             commit and a reveal get 30 s at most: the service answers them at once.
         transport: Replace the HTTP layer (for tests): ``(method, url, headers, body, timeout) -> (status, headers, body)``.
+            A connection that fails raises an ``OSError``, as ``requests`` does by itself.
     """
 
     def __init__(
@@ -292,7 +293,10 @@ class AgentReferee:
             if recoverable and (400 <= status < 500 or (200 <= status < 300 and isinstance(d, dict) and d.get("seat_token"))):
                 self._forget([key])
             if 200 <= status < 300:
-                settled = self.payer.settled(rh) if hasattr(self.payer, "settled") else None
+                try:
+                    settled = self.payer.settled(rh) if hasattr(self.payer, "settled") else None
+                except Exception:  # a payer of one's own that can't read it: that never costs the answer that was paid for
+                    settled = None
                 if settled:
                     self.last_settlement = settled
                     self._tl.settlement = settled
@@ -434,6 +438,12 @@ class AgentReferee:
         own = (match_id, seat)
         with self._lock:
             unsettled = dict(self._unsettled.get(own) or {})
+
+        def unanswered(payment: str, key: str) -> None:
+            unsettled[payment] = key
+            with self._lock:
+                self._unsettled[own] = dict(unsettled)
+
         found = self._recover_any(match_id, unsettled) if unsettled else None  # (the answer, the payment of a recovered seat)
         while found is None:
             self._tl.sent = None
@@ -460,9 +470,7 @@ class AgentReferee:
                 payment, key = getattr(self._tl, "sent", None) or (None, "")  # none if this try failed before it paid
                 refused = 400 <= e.status < 500  # the service's own no: this payment never settles
                 if payment and not refused:
-                    unsettled[payment] = key
-                    with self._lock:
-                        self._unsettled[own] = dict(unsettled)
+                    unanswered(payment, key)
                 payments = ([payment] if payment else []) + [p for p in reversed(list(unsettled)) if p != payment]  # the newest first
                 if not payments:
                     raise
@@ -472,6 +480,10 @@ class AgentReferee:
                     if _redirected(e) or refused or retries <= 0:
                         raise  # why the join failed, not the recovery
                     retries -= 1
+            except BaseException:  # stopped on the way, by Ctrl-C say: the next join asks about this payment first, too
+                if getattr(self._tl, "sent", None):
+                    unanswered(*self._tl.sent)
+                raise
         with self._lock:
             self._unsettled.pop(own, None)
         self._forget(unsettled.values())  # this seat is taken: none of these payments can claim it any more
