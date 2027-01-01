@@ -4,6 +4,7 @@ import base64
 import errno
 import json
 import os
+import stat
 
 import pytest
 
@@ -378,13 +379,29 @@ def test_file_store_writes_each_proof_into_a_file_of_its_own(tmp_path, monkeypat
         s.save("k", "TWO", {})
     assert [e["proof"] for e in s.list()] == ["TWO"] and os.listdir(tmp_path / "p") == [name]
 
-    def full(fd):
-        raise OSError(errno.ENOSPC, "no space left")
+    sync, remove = os.fsync, os.remove
 
-    monkeypatch.setattr(os, "fsync", full)
-    with pytest.raises(OSError, match="no space left"):
-        s.save("k", "THREE", {})
+    def full(fd):
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.ENOSPC, "no space left")
+        return sync(fd)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", full)
+        with pytest.raises(OSError, match="no space left"):
+            s.save("k", "THREE", {})
     assert [e["proof"] for e in s.list()] == ["TWO"] and os.listdir(tmp_path / "p") == [name], "nothing half-written stays"
+
+    def raced(path):
+        remove(path)
+        open(path, "w").close()
+
+    left.write_text("old")
+    with monkeypatch.context() as m:
+        m.setattr(os, "remove", raced)  # somebody puts a file of their own there right after
+        with pytest.raises(FileExistsError):
+            s.save("k", "FOUR", {})
+    assert left.read_text() == "" and [e["proof"] for e in s.list()] == ["TWO"], "the proof isn't written into it"
 
 
 def test_huge_integers_become_null_like_javascript():
