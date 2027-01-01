@@ -75,6 +75,17 @@ class Room:
         return self.seat.submit("our side") if self.tier == "judge" else self.seat.play(lambda: "rock")
 
 
+def test_a_seat_that_does_not_know_its_tier_yet_asks_the_match():
+    # recover_pending gives such a seat back when nobody could look at its match: a seed played in rps is a forfeit.
+    room = Room()
+    room.seat.tier = None
+    assert room.go()["phase"] == "done" and room.took[1][1]["value"] == "rock" and room.seat.tier == "rps"
+    room = Room("judge")
+    room.tier, room.seat.tier = "judge-3x2", None
+    assert room.seat.submit(["part one", "part two"])["phase"] == "done"
+    assert room.took[0][1]["pieces"] == [{"text": "part one"}, {"text": "part two"}]
+
+
 STEPS = [("rps", "commit"), ("rps", "reveal"), ("judge", "submit")]
 
 

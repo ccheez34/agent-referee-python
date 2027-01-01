@@ -442,6 +442,13 @@ def test_recover_pending_with_two_proofs_for_one_seat_and_one_that_is_empty():
     assert [x["seat"].token for x in got] == ["back"] and s.kept == []
 
 
+def test_recover_pending_gives_a_seat_back_also_when_nobody_can_look_at_its_match():
+    s = Service(recover=lambda p: reply({"seat": "alpha", "seat_token": "t1"}), status=no(502))
+    s.store.save("k1", "p1", {"match_id": "m1", "seat": "alpha"})
+    [back] = s.ref.recover_pending(min_age_s=0)
+    assert back["seat"].token == "t1" and back["seat"].tier is None and s.kept == []  # it asks for its tier when it plays
+
+
 def test_recover_pending_right_after_a_crash_while_the_service_still_holds_the_seat_open():
     def held(recover, last):
         store = MemoryProofStore()

@@ -918,6 +918,12 @@ class Seat:
             time.sleep(ref.poll_s)
             again = True
 
+    def _known_tier(self) -> Optional[str]:
+        """The match's tier. A seat that was recovered while nobody could look at its match doesn't know it yet."""
+        if not self.tier:
+            self.tier = self.client.wait_for(self.match_id, lambda st: True).get("tier")
+        return self.tier
+
     def play_round(self, value: Optional[str] = None) -> Dict[str, Any]:
         """One commit-reveal round: commit, wait for everyone to commit, reveal, wait for the round to resolve.
         ``value`` is rock, paper or scissors for RPS tiers; leave it out for a random seed (weighted, draw)."""
@@ -938,7 +944,7 @@ class Seat:
         """Play rounds until the match is decided (RPS ties and best-of-3 included). Returns the final status with
         ``check`` (signature, your own inputs, the agreed settings, the acks and the recomputed result: rely on
         ``check["ok"]``) and ``acks``. ``choose_move`` is called each round for RPS tiers (default: random)."""
-        is_rps = self.tier in ("rps", "rps-bo3")
+        is_rps = self._known_tier() in ("rps", "rps-bo3")
         pick = choose_move or (lambda: secrets.choice(MOVES))
         while True:
             st = self.play_round(pick() if is_rps else None)
@@ -954,7 +960,7 @@ class Seat:
 
         On ``judge-3x2`` / ``judge-3x3`` the position is a list of 2 or 3 pieces (strings, or ``{"text": ...}``), with
         no names. The seat keeps them (``seat.pieces``) so its check confirms the receipt holds exactly them."""
-        n = JUDGE_MULTI_PIECES.get(self.tier or "")
+        n = JUDGE_MULTI_PIECES.get(self._known_tier() or "")
         if n:
             texts = [x if isinstance(x, str) else x.get("text") if isinstance(x, dict) else None for x in position] if isinstance(position, (list, tuple)) else None
             if texts is None or len(texts) != n or not all(isinstance(t, str) and _js_trim(t) for t in texts):
