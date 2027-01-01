@@ -183,6 +183,14 @@ def test_two_proofs_for_one_seat_are_both_kept_until_it_is_known_which_one_has_i
     assert s.kept == ["proof-1", "proof-2"]
 
 
+def test_after_each_lost_join_every_open_payment_is_asked_about_the_newest_first():
+    s = Service(join=dropped, recover=none, join_retries=2)
+    with pytest.raises(RefereeError, match="the connection is gone"):
+        s.ref.join("m1", "alpha")
+    asked = [x.split("-")[-1] for x in s.log if x.startswith("recover")]
+    assert asked == ["1", "2", "1", "3", "2", "1"] and s.kept == ["proof-1", "proof-2", "proof-3"]
+
+
 def test_a_seat_recovered_while_the_service_still_waits_for_the_other_side_waits_for_the_match_to_begin():
     s = Service(join=dropped, recover=in_turn(token("early", WAITING), token("begun")),
                 status=in_turn(lambda: reply(MATCH), lambda: reply(WAITING), lambda: reply(WAITING), lambda: reply({**WAITING, "phase": "commit"})))
@@ -487,6 +495,13 @@ def test_wait_for_ends_at_once_at_the_services_own_no_and_at_a_redirect_and_at_i
     late = at(lambda: reply(MATCH), 0.02)
     assert late.status == 0 and "Timed out" in late.message and late.body["match_id"] == "m1"
     assert "isn't a match" in at(lambda: reply({"message": "sign in"}), 0.02).message
+    assert time.monotonic() - t < 4
+
+
+@pytest.mark.parametrize("phase", ["done", "expired", "error"])
+def test_wait_for_ends_when_the_match_is_over_whatever_was_waited_for(phase):
+    ref = AgentReferee("https://x.test", transport=lambda *a: reply({**MATCH, "phase": phase}), poll_s=0.001, timeout_s=5)
+    assert ref.wait_for("m1", lambda st: False)["phase"] == phase
 
 
 def test_an_invites_guest_waits_on_through_looks_that_get_no_answer():

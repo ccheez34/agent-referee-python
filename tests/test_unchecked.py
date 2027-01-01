@@ -138,6 +138,8 @@ def test_a_finished_match_whose_key_cannot_be_fetched_is_unchecked_and_not_bad()
     assert c["problems"][0].startswith("The receipt's signature wasn't checked: No answer") and "check it with verify_receipt before you accept this result" in c["problems"][0]
     assert len(c["problems"]) == 1 + len(MATCH["seat"]["acks"]) and all("wasn't checked" in p for p in c["problems"])
     assert not any("doesn't match" in p or "isn't validly signed" in p for p in c["problems"])
+    c = seat(ref, [])._check(MATCH["receipt"])  # without an acknowledgment it is as little ok
+    assert (c["ok"], c["signed"], len(c["problems"])) == (False, None, 1)
 
 
 def test_a_bad_signature_on_the_receipt_or_on_an_acknowledgment_is_called_bad():
