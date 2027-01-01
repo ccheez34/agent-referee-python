@@ -338,3 +338,33 @@ def test_paid_review_receipt_must_name_this_payer(mini, fake_payer):
     ref.payer.wallet = "0x4444444444444444444444444444444444444444"  # as if the receipt were someone else's
     r = ref.review("Write a SQL query returning the 10 newest orders.", "SELECT 1;")
     assert not r["check"]["ok"] and "different payer" in " ".join(r["check"]["problems"])
+
+
+def test_a_match_is_played_over_a_line_that_loses_steps_and_looks(mini):
+    """Against the real match code: every first commit loses its answer, every first reveal never arrives, every other
+    look gets a gateway's page or nothing."""
+    a, b = client(mini, demo=True, poll_s=0.01), client(mini, demo=True)
+    m = a.create(tier="rps-bo3", seats=["x", "y"])
+    sa, sb = both([lambda: a.join(m["match_id"], "x"), lambda: b.join(m["match_id"], "y")])
+    real, seen, looks = a._transport, set(), []
+
+    def line(method, url, headers, body, timeout):
+        step = url.rsplit("/", 1)[-1]
+        if method == "GET":
+            looks.append(1)
+            if len(looks) % 2:
+                if len(looks) % 4 == 1:
+                    return 502, {}, b"<html>bad gateway</html>"
+                raise ConnectionResetError("gone")
+        elif (step, body) not in seen:
+            seen.add((step, body))
+            if step == "commit":
+                real(method, url, headers, body, timeout)
+            raise TimeoutError("timed out")
+        return real(method, url, headers, body, timeout)
+
+    a._transport = line
+    ra, rb = both([lambda: sa.play(lambda: "paper"), lambda: sb.play(lambda: "rock")])
+    assert ra["result"]["winner"] == "x" and ra["check"]["ok"] and rb["check"]["ok"], (ra["check"]["problems"], rb["check"]["problems"])
+    steps = {s for s, _ in seen}
+    assert steps == {"commit", "reveal"} and len(ra["acks"]) < len(rb["acks"])  # an acknowledgment is lost with its answer

@@ -171,11 +171,65 @@ def test_signature_base64_like_atob():
     payload = {"type": "review", "x": "😀"}
     sig = base64.b64encode(sk.sign(canonical_json(payload).encode())).decode()
     assert verify_signature({"payload": payload, "signature": sig}, [pk])
-    assert verify_signature({"payload": payload, "signature": sig.rstrip("=")}, [pk])  # atob accepts no padding
+    # One signature has one text: the same bytes written another way read as not signed (0.5.2, as the JS client 0.13.2).
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    spare = sig[:85] + letters[letters.index(sig[85]) ^ 1] + "=="
+    assert base64.b64decode(spare) == base64.b64decode(sig) and spare != sig
+    for text in (spare, " " + sig, sig + "\n", sig[:40] + " " + sig[40:], sig.rstrip("="), [sig], sig.encode()):
+        assert verify_signature({"payload": payload, "signature": text}, [pk]) is False, text
     assert not verify_signature({"payload": payload, "signature": sig[:-4] + "!!!!"}, [pk])
     assert not verify_signature({"payload": payload, "signature": sig, "public_key": "other"}, [pk])
     assert not verify_signature({"payload": {}, "signature": sig}, [pk])
     assert not verify_signature({"payload": payload}, [pk])
+
+
+def _signed(payload):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    sk = Ed25519PrivateKey.generate()
+    pk = base64.b64encode(sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+    return {"payload": payload, "signature": base64.b64encode(sk.sign(canonical_json(payload).encode())).decode()}, pk
+
+
+def _nested(levels):
+    v = {"a": 1}
+    for _ in range(levels - 1):
+        v = {"a": v}
+    return v
+
+
+def test_a_payload_deeper_than_the_service_ever_signs_is_never_taken_for_a_signed_one():
+    for levels, good in ((6, True), (60, True), (64, True), (65, False), (70, False)):
+        doc, pk = _signed(_nested(levels))
+        assert verify_signature(doc, [pk]) is good, levels
+    doc, pk = _signed({"a": 1})
+    loop = {}
+    loop["a"] = loop
+    loop["b"] = [loop, loop]
+    for payload in (_nested(3000), _nested(20000), loop, {"a": object()}, {"a": [b"bytes"]}):  # an answer, never an error
+        assert verify_signature({**doc, "payload": payload}, [pk]) is False
+
+
+def test_where_the_library_cannot_check_a_signature_it_says_so_and_never_that_it_is_bad(monkeypatch):
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+
+    doc, pk = _signed({"a": 1})
+    _, other = _signed({"a": 1})
+    real = ed25519.Ed25519PublicKey.from_public_bytes
+
+    def cannot(data):
+        if data == base64.b64decode(other):
+            raise UnsupportedAlgorithm("no Ed25519 here")
+        return real(data)
+
+    monkeypatch.setattr(ed25519.Ed25519PublicKey, "from_public_bytes", staticmethod(cannot))
+    with pytest.raises(UnsupportedAlgorithm):
+        verify_signature(doc, [other])
+    assert verify_signature(doc, [other, pk]) is True  # another key's signature is good
+    with pytest.raises(UnsupportedAlgorithm):
+        verify_signature({**doc, "payload": {"a": 2}}, [other, pk])
 
 
 def test_canonical_json_refuses_what_json_cant_hold():

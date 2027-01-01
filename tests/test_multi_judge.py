@@ -91,7 +91,7 @@ def test_without_pieces_and_with_a_seat():
 def test_submit_sends_pieces_and_refuses_wrong_shapes(monkeypatch):
     sent = []
 
-    def fake_call(self, method, path, body=None, *, pay=False, recoverable=False):
+    def fake_call(self, method, path, body=None, **kw):
         sent.append((path, body))
         return {"ok": True}
 
