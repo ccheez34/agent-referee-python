@@ -246,6 +246,24 @@ def test_a_408_is_the_other_sides_absence_and_it_joins_again_without_asking_for_
     assert s.log == [f"{'host' if host else 'join'} proof-{k}" for k in (1, 2, 3)]
 
 
+@pytest.mark.parametrize("retries", [1, 5])
+def test_at_a_408_an_older_open_payment_is_asked_about_before_it_says_that_nothing_was_charged(retries):
+    # The first join's answer is lost while the service is still at work on it; it takes the seat after the second one.
+    s = Service(join=in_turn(dropped, no(408)), recover=in_turn(none, token("late")), join_retries=retries)
+    assert s.ref.join("m1", "alpha").token == "late"
+    assert s.log == ["join proof-1", "recover proof-1", "join proof-2", "recover proof-1"] and s.kept == []
+    # While that can't be known, it says so.
+    s = Service(join=in_turn(dropped, no(408)), recover=in_turn(none, no(502, "bad gateway")), join_retries=retries)
+    with pytest.raises(RefereeError, match="bad gateway"):
+        s.ref.join("m1", "alpha")
+    assert s.wallet.signed == 2 and s.kept == ["proof-1"]
+    # It has no seat: the next try, or the 408 once the tries are used up.
+    s = Service(join=in_turn(dropped, no(408)), recover=none, join_retries=retries)
+    with pytest.raises(RefereeError, match="didn't show up. You were not charged"):
+        s.ref.join("m1", "alpha")
+    assert s.wallet.signed == retries + 1 and s.log.count("recover proof-1") == retries + 1
+
+
 def test_a_first_look_that_shows_no_match_ends_the_join_before_anything_is_sent_or_paid():
     for look in (lambda: reply({"message": "sign in"}), dropped, lambda: short(MATCH), no(404)):
         s = Service(status=look)

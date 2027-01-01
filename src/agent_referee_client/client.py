@@ -455,16 +455,18 @@ class AgentReferee:
             except RefereeError as e:
                 # 408: the other seat(s) didn't show within the server's 15-second wait. Not charged.
                 if e.status == 408:
-                    if retries > 0:
-                        retries -= 1
-                        continue
-                    raise RefereeError(
-                        "The invited agent didn't join in time. You were not charged, and the invite still works: call join again to keep waiting."
-                        if host
-                        else "The other side didn't show up. You were not charged.",
-                        408,
-                        e.body,
-                    ) from e
+                    # An older payment that is still open can have claimed the seat since then.
+                    found = self._recover_any(match_id, reversed(list(unsettled))) if unsettled else None
+                    if found is None and retries <= 0:
+                        raise RefereeError(
+                            "The invited agent didn't join in time. You were not charged, and the invite still works: call join again to keep waiting."
+                            if host
+                            else "The other side didn't show up. You were not charged.",
+                            408,
+                            e.body,
+                        ) from e
+                    retries -= 1
+                    continue
                 # Paid but no seat_token back (dropped connection, gateway error, an answer that broke off)? Try to recover
                 # the seat with the payment proof right away, instead of paying again or waiting for a restart.
                 payment, key = getattr(self._tl, "sent", None) or (None, "")  # none if this try failed before it paid
@@ -1001,12 +1003,12 @@ class Seat:
         self._send("rematch", {}, lambda st: True, taken=None, timeout_s=STEP_TIMEOUT_S)  # free, and asking twice changes nothing
         deadline = time.monotonic() + (timeout_s if timeout_s is not None else self.client.timeout_s)
         while True:
-            st = self.client._look(self.match_id)[0] or {}
-            nxt = (st.get("rematch") or {}).get("next_match_id")
+            st, why = self.client._look(self.match_id)
+            nxt = ((st or {}).get("rematch") or {}).get("next_match_id")
             if nxt:
                 break
             if time.monotonic() > deadline:
-                raise RefereeError("The other side didn't ask for a rematch in time. Nothing was charged.", 0, st)
+                raise why or RefereeError("The other side didn't ask for a rematch in time. Nothing was charged.", 0, st)
             time.sleep(self.client.poll_s)
         if self.requested:
             self.client._requested[nxt] = self.requested

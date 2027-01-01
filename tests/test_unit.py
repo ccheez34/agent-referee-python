@@ -1,6 +1,7 @@
 """Client behaviour with a scripted transport: no network, no Node."""
 
 import base64
+import errno
 import json
 import os
 
@@ -359,6 +360,31 @@ def test_file_store_replaces_atomically(tmp_path):
     s.save("k", "ONE", {})
     s.save("k", "TWO", {})
     assert [e["proof"] for e in s.list()] == ["TWO"] and not [n for n in os.listdir(tmp_path / "p") if n.endswith(".tmp")]
+
+
+def test_file_store_writes_each_proof_into_a_file_of_its_own(tmp_path, monkeypatch):
+    s = FileProofStore(str(tmp_path / "p"))
+    s.save("k", "ONE", {})
+    [name] = os.listdir(tmp_path / "p")
+    left = tmp_path / "p" / (name + ".tmp")  # by a crash, say, and open to others
+    left.write_text("old")
+    os.chmod(left, 0o644)
+    if os.name == "posix":  # Windows doesn't remove a file that somebody has open
+        with open(left) as somebody:
+            s.save("k", "TWO", {})
+            assert somebody.read() == "old", "who has the old file open doesn't get to read the new proof in it"
+        assert (os.stat(tmp_path / "p" / name).st_mode & 0o777) == 0o600
+    else:
+        s.save("k", "TWO", {})
+    assert [e["proof"] for e in s.list()] == ["TWO"] and os.listdir(tmp_path / "p") == [name]
+
+    def full(fd):
+        raise OSError(errno.ENOSPC, "no space left")
+
+    monkeypatch.setattr(os, "fsync", full)
+    with pytest.raises(OSError, match="no space left"):
+        s.save("k", "THREE", {})
+    assert [e["proof"] for e in s.list()] == ["TWO"] and os.listdir(tmp_path / "p") == [name], "nothing half-written stays"
 
 
 def test_huge_integers_become_null_like_javascript():

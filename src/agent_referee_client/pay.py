@@ -12,6 +12,7 @@ header it produced, so a paid join can be recovered with that header if the repl
 from __future__ import annotations
 
 import base64
+import contextlib
 import errno
 import hashlib
 import json
@@ -227,21 +228,23 @@ class FileProofStore:
         path = self._file(key)
         data = json.dumps({**(info or {}), "key": key, "proof": proof, "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "saved_ts": time.time()})
         # Written to a temporary file, flushed, then renamed over the real one, so a crash mid-write never leaves a
-        # half-written proof (or destroys an earlier one).
+        # half-written proof (or destroys an earlier one). Always a new file, so it's the owner's alone from its first byte.
         tmp = path + ".tmp"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        self._unlink(tmp)  # one that a crash left behind
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         try:
-            buf = data.encode("utf-8")
-            while buf:
-                buf = buf[os.write(fd, buf):]  # os.write may write less than asked
-            os.fsync(fd)
-        finally:
-            os.close(fd)
-        try:
-            os.chmod(tmp, 0o600)
-        except OSError:
-            pass
-        os.replace(tmp, path)
+            try:
+                buf = data.encode("utf-8")
+                while buf:
+                    buf = buf[os.write(fd, buf):]  # os.write may write less than asked
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+            os.replace(tmp, path)
+        except BaseException:
+            with contextlib.suppress(OSError):  # why it couldn't be saved, not that this file couldn't be removed
+                os.remove(tmp)
+            raise
         if os.name == "posix":  # make the new directory entry durable too
             # Some file systems (a network's, FUSE, some containers') can't sync a folder. The proof is written, flushed and
             # in its place by now, so that is no reason to stop the paid request. A real I/O error is.
@@ -255,11 +258,15 @@ class FileProofStore:
                 if e.errno not in _NO_FOLDER_SYNC:
                     raise
 
-    def remove(self, key: str) -> None:
+    @staticmethod
+    def _unlink(path: str) -> None:
         try:
-            os.remove(self._file(key))
+            os.remove(path)
         except FileNotFoundError:
             pass
+
+    def remove(self, key: str) -> None:
+        self._unlink(self._file(key))
 
     def list(self) -> List[Dict[str, Any]]:
         out: List[Dict[str, Any]] = []

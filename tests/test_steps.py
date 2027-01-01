@@ -327,6 +327,12 @@ def test_waiting_for_the_other_sides_rematch_goes_on_through_looks_without_an_an
     assert len(looks) == 3
 
 
+def test_a_rematch_that_nobody_could_look_for_says_that_and_not_that_the_other_side_did_not_ask():
+    m = Room(line=lambda a, n, send: reply({"ok": True}), status=lambda st, m: lost())
+    with pytest.raises(RefereeError, match="the connection is gone"):
+        m.seat.rematch(timeout_s=0.01)
+
+
 def test_a_rematch_that_the_other_side_does_not_want_ends_at_its_time():
     m = Room(line=lambda a, n, send: reply({"ok": True}), status=lambda st, m: {**st, "phase": "done", "rematch": None})
     with pytest.raises(RefereeError, match="didn't ask for a rematch in time. Nothing was charged"):
