@@ -12,6 +12,7 @@ header it produced, so a paid join can be recovered with that header if the repl
 from __future__ import annotations
 
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -199,6 +200,10 @@ def default_proof_dir() -> str:
     return os.path.join(base, "agent-referee", "proofs")
 
 
+#: What a system answers that can't open or sync a folder, as against a disk that failed.
+_NO_FOLDER_SYNC = {getattr(errno, n) for n in ("EINVAL", "ENOTSUP", "EOPNOTSUPP", "EBADF", "EACCES", "EPERM", "EISDIR", "ENOSYS") if hasattr(errno, n)}
+
+
 class FileProofStore:
     """One small JSON file per in-flight paid join, readable only by your user where the OS supports it.
 
@@ -238,11 +243,17 @@ class FileProofStore:
             pass
         os.replace(tmp, path)
         if os.name == "posix":  # make the new directory entry durable too
-            dfd = os.open(self.directory, os.O_RDONLY)
+            # Some file systems (a network's, FUSE, some containers') can't sync a folder. The proof is written, flushed and
+            # in its place by now, so that is no reason to stop the paid request. A real I/O error is.
             try:
-                os.fsync(dfd)
-            finally:
-                os.close(dfd)
+                dfd = os.open(self.directory, os.O_RDONLY)
+                try:
+                    os.fsync(dfd)
+                finally:
+                    os.close(dfd)
+            except OSError as e:
+                if e.errno not in _NO_FOLDER_SYNC:
+                    raise
 
     def remove(self, key: str) -> None:
         try:
