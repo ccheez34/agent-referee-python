@@ -1,7 +1,7 @@
 """The Agent Referee client: matches between agents, sealed reviews, and seat recovery.
 
 Synchronous, standard library only (plus ``cryptography`` for signature checks). Paying is optional: pass a payer
-from :mod:`agent_referee_client.pay`. Mirrors the JavaScript client 0.10.0.
+from :mod:`agent_referee_client.pay`. Mirrors the JavaScript client 0.13.2.
 """
 
 from __future__ import annotations
@@ -18,11 +18,13 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
+import weakref
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 
 from ._canonical import commitment as _commitment
-from ._canonical import random_hex, utf16_len
+from ._canonical import random_hex, sha256_hex, utf16_len
 from .verify import (
+    FOR_A_PERSON,
     PUBLIC_KEY,
     settings_of,
     verify_outcome,
@@ -32,7 +34,7 @@ from .verify import (
 
 __all__ = ["AgentReferee", "Seat", "RefereeError", "DEFAULT_URL", "OFFICIAL_URLS", "STATUS_PAGE"]
 
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 DEFAULT_URL = "https://agentreferee.ai"
 #: Every address the official service answers on. An invite from any of them works with any of them.
@@ -56,6 +58,11 @@ PAID_ONLY = ("review-3-pro", "review-5")
 MULTI_PIECES = {"review-3x2": 2, "review-3x3": 3, "review-5x3": 3, "review-5x3-max": 3}
 MOVES = ["rock", "paper", "scissors"]
 
+OVER = ("done", "expired", "error")
+#: How long a look at a match, a commit or a reveal may take: the service answers them at once, and a connection that has
+#: gone silent must not use up a step's deadline. (A submit can take minutes: the last one is answered after the judging.)
+STEP_TIMEOUT_S = 30.0
+
 log = logging.getLogger("agent_referee_client")
 
 Transport = Callable[[str, str, Dict[str, str], Optional[bytes], float], Tuple[int, Dict[str, str], bytes]]
@@ -78,6 +85,27 @@ class RefereeError(Exception):
 
     def __repr__(self) -> str:
         return f"RefereeError({self.message!r}, status={self.status})"
+
+
+def _redirected(e: RefereeError) -> bool:
+    return isinstance(e.body, dict) and e.body.get("redirect") is True
+
+
+def _is_no(e: RefereeError) -> bool:
+    """The service's own no (a 4xx, but for a 429) or a redirect: asking once more doesn't change it. Anything else (no
+    connection, a 5xx, a 429, an answer that can't be read) leaves open what became of the request."""
+    return _redirected(e) or (400 <= e.status < 500 and e.status != 429)
+
+
+def _not_a_match(st: Any) -> RefereeError:
+    """A success that says nothing of a match: a gateway's own JSON, say."""
+    return RefereeError("The answer to this look isn't a match.", 200, st)
+
+
+def _said(e: BaseException) -> str:
+    """What an error says, as a sentence of its own."""
+    t = str(e) or type(e).__name__
+    return t if t.endswith((".", "!", "?")) else t + "."
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -147,8 +175,10 @@ class AgentReferee:
         on_ack: Called with ``(ack, seat)`` for each signed step acknowledgment as it arrives. Save it too.
         proof_store: Where payment proofs for paid joins are kept until the service answers (for seat recovery).
             Default with a payer: a :class:`FileProofStore` in your user data folder, owner-only. ``False``: memory only.
-        http_timeout_s: Per-request timeout (default 330 s: a review can take up to about 300 s).
+        http_timeout_s: Per-request timeout (default 330 s: a review can take up to about 300 s). A look at a match, a
+            commit and a reveal get 30 s at most: the service answers them at once.
         transport: Replace the HTTP layer (for tests): ``(method, url, headers, body, timeout) -> (status, headers, body)``.
+            A connection that fails raises an ``OSError``, as ``requests`` does by itself.
     """
 
     def __init__(
@@ -189,18 +219,20 @@ class AgentReferee:
         self._transport = transport or _urllib_transport
         self._requested: Dict[str, Dict[str, Any]] = {}
         self._saved_receipts: set = set()
-        self._payments: Dict[str, str] = {}  # url|body -> the X-PAYMENT header sent (in memory, for recovery)
+        # (match, seat) -> the payments of its joins that never got a definite answer, each with its key in the proof store
+        self._unsettled: Dict[Tuple[str, str], Dict[str, str]] = {}
         self._lock = threading.Lock()
-        self._tl = threading.local()  # per-thread: the settlement of this thread's last paid request
+        self._tl = threading.local()  # per-thread: what this thread's last paid request sent, and its settlement
         self._reviewers: Optional[Dict[str, Any]] = None
         #: The last settlement the service reported (X-PAYMENT-RESPONSE): transaction hash, network, payer.
         self.last_settlement: Optional[Dict[str, Any]] = None
 
     # ------------------------------------------------------------------------------------------------ HTTP
 
-    def _send(self, method: str, url: str, headers: Dict[str, str], data: Optional[bytes]):
+    def _send(self, method: str, url: str, headers: Dict[str, str], data: Optional[bytes], timeout_s: Optional[float] = None):
+        timeout = self.http_timeout_s if timeout_s is None else min(timeout_s, self.http_timeout_s)
         try:
-            status, rh, raw = self._transport(method, url, headers, data, self.http_timeout_s)
+            status, rh, raw = self._transport(method, url, headers, data, timeout)
             return status, {str(k).lower(): v for k, v in (rh or {}).items()}, raw
         except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError, OSError, http.client.HTTPException) as e:
             raise RefereeError(
@@ -208,23 +240,28 @@ class AgentReferee:
             ) from e
 
     @staticmethod
-    def _parse(raw: bytes) -> Any:
+    def _read(raw: bytes) -> Tuple[Any, Optional[str]]:
+        """What an answer says, and why it can't be used (None if it can: it's a whole JSON object)."""
         try:
-            return json.loads(raw.decode("utf-8")) if raw else {}
-        except (ValueError, UnicodeDecodeError):
-            return {}
+            d = json.loads(raw.decode("utf-8")) if raw else {}
+        except (ValueError, RecursionError) as e:
+            return {}, f"it isn't JSON ({str(e)[:200]})."
+        return d, "it's empty." if not raw else None if isinstance(d, dict) else "it isn't a JSON object."
 
-    def _call(self, method: str, path: str, body: Any = None, *, pay: bool = False, recoverable: bool = False) -> Any:
+    def _call(
+        self, method: str, path: str, body: Any = None, *, pay: bool = False, recoverable: bool = False, ack_only: bool = False, timeout_s: Optional[float] = None
+    ) -> Any:
         """One request. With ``pay``, a 402 answer is paid with the payer (up to its cap) and the request is sent
-        again with the payment. With ``recoverable`` (paid joins), the payment proof is saved before it's sent."""
+        again with the payment. With ``recoverable`` (paid joins), the payment proof is saved before it's sent. With
+        ``ack_only`` (a step of a match), a success that can't be read is still one: only its acknowledgment is lost."""
         url = self.url + path
         sent = None if body is None else json.dumps(_clean(body), ensure_ascii=False, separators=(",", ":"))
         data = None if sent is None else sent.encode("utf-8")
         headers = {"content-type": "application/json", "accept": "application/json", "user-agent": f"agent-referee-client-python/{__version__}"}
-        status, rh, raw = self._send(method, url, headers, data)
+        status, rh, raw = self._send(method, url, headers, data, timeout_s)
+        d, why = self._read(raw)
         if status == 402 and pay:
             if self.payer is None:
-                d = self._parse(raw)
                 said = str((d.get("error") if isinstance(d, dict) else None) or "Payment required").rstrip(". ")
                 raise RefereeError(
                     f"{said}. This route is paid: create the client with a payer "
@@ -234,39 +271,35 @@ class AgentReferee:
                 )
             from .pay import PaymentRefused
 
-            required = self._parse(raw)
             try:
-                payment = self.payer.payment_header(required, rh)
+                payment = self.payer.payment_header(d, rh)
             except PaymentRefused as e:
-                raise RefereeError(f"{e} The payment was refused before signing. Nothing was charged.", 402, required) from e
-            key = f"{url}|{sent or ''}"
-            info: Dict[str, Any] = {"url": url}
-            if isinstance(body, dict):
-                info.update({k: body[k] for k in ("match_id", "seat") if k in body})
-            with self._lock:
-                self._payments[key] = payment
-            self._tl.last_proof = payment
-            if recoverable and self.proof_store is not None:
-                self.proof_store.save(key, payment, info)  # persist first, then send
+                raise RefereeError(f"{e} The payment was refused before signing. Nothing was charged.", 402, d) from e
+            # Each proof has a key of its own, so a later payment for the same seat never takes an earlier one's place.
+            key = f"{url}|{sent or ''}|{sha256_hex(payment)[:16]}"
+            if recoverable:  # only a paid join can be recovered later
+                info: Dict[str, Any] = {"url": url}
+                if isinstance(body, dict):
+                    info.update({k: body[k] for k in ("match_id", "seat") if k in body})
+                if self.proof_store is not None:
+                    self.proof_store.save(key, payment, info)  # persist first, then send: if this fails, nothing is sent
+                self._tl.sent = (payment, key)
             paid_headers = {**headers, "X-PAYMENT": payment, "Access-Control-Expose-Headers": "X-PAYMENT-RESPONSE"}
-            status, rh, raw = self._send(method, url, paid_headers, data)  # no answer: the proof stays saved
-            # A definite answer (2xx: done; 4xx: the payment never settled) means the proof isn't needed any more.
-            # Keep it otherwise: a 5xx can come from a gateway after the seat was already claimed, and a redirect
-            # says nothing about what happened to the payment.
-            if 200 <= status < 300 or 400 <= status < 500 or not recoverable:  # only a paid join can be recovered later
-                with self._lock:
-                    self._payments.pop(key, None)
-                if recoverable and self.proof_store is not None:
-                    try:
-                        self.proof_store.remove(key)
-                    except Exception:
-                        pass
+            status, rh, raw = self._send(method, url, paid_headers, data, timeout_s)  # no answer: the proof stays saved
+            d, why = self._read(raw)
+            # A definite answer (the seat, or a 4xx: the payment never settled) means the proof isn't needed any more.
+            # Keep it otherwise: a 5xx can come from a gateway after the seat was already claimed, a redirect says nothing
+            # about what happened to the payment, and a 2xx can break off halfway or come from somewhere else.
+            if recoverable and (400 <= status < 500 or (200 <= status < 300 and isinstance(d, dict) and d.get("seat_token"))):
+                self._forget([key])
             if 200 <= status < 300:
-                settled = self.payer.settled(rh) if hasattr(self.payer, "settled") else None
+                try:
+                    settled = self.payer.settled(rh) if hasattr(self.payer, "settled") else None
+                except Exception:  # a payer of one's own that can't read it: that never costs the answer that was paid for
+                    settled = None
                 if settled:
                     self.last_settlement = settled
                     self._tl.settlement = settled
-        d = self._parse(raw)
         if not 200 <= status < 300:
             msg = d.get("error") if isinstance(d, dict) else None
             retry = None
@@ -287,23 +320,25 @@ class AgentReferee:
                     )
                 d = {"redirect": True, "location": loc}
             raise RefereeError(str(msg) if msg else f"HTTP {status}", status, d, retry)
-        return d
+        if why is None:
+            return d
+        # A 2xx that broke off on the way, or isn't a JSON object, is no answer: never a match without a phase or a seat
+        # without a token. After a step the service has taken it, and only its acknowledgment is lost.
+        if ack_only:
+            return {}
+        raise RefereeError(
+            f"The service answered HTTP {status}, but its answer can't be used: {why} If this request was paid for, the payment may have gone through.",
+            status,
+            {"unreadable": True},
+        )
 
-    def _payment_key(self, path: str, body: Dict[str, Any]) -> str:
-        return f"{self.url + path}|{json.dumps(_clean(body), ensure_ascii=False, separators=(',', ':'))}"
-
-    def _last_payment(self, path: str, body: Dict[str, Any]) -> Optional[str]:
-        return self._payments.get(self._payment_key(path, body))
-
-    def _forget_payment(self, path: str, body: Dict[str, Any]) -> None:
-        key = self._payment_key(path, body)
-        with self._lock:
-            self._payments.pop(key, None)
-        if self.proof_store is not None:
+    def _forget(self, keys: Iterable[str]) -> None:
+        """Takes proofs out of the store. A store that fails here never costs the answer that was paid for."""
+        for key in keys:
             try:
                 self.proof_store.remove(key)
             except Exception:
-                pass
+                pass  # also when there is no store
 
     # ------------------------------------------------------------------------------------------------ info
 
@@ -320,7 +355,7 @@ class AgentReferee:
         return self._call("GET", "/pubkey")
 
     def agent(self, wallet: str) -> Dict[str, Any]:
-        """A wallet's record: judge and luck wins and losses, reliability, streaks and badges (free)."""
+        """A wallet's record: wins and losses in comparisons and by luck, reliability, streaks and badges (free)."""
         return self._call("GET", f"/agents/{wallet}")
 
     def _trusted_keys(self, public_keys: Optional[Sequence[str]] = None) -> List[str]:
@@ -355,7 +390,7 @@ class AgentReferee:
 
     def status(self, match_id: str) -> Dict[str, Any]:
         """A match's current status (anyone can read it): phase, who it's waiting on, and once done the receipt."""
-        return self._call("GET", f"/matches/{match_id}")
+        return self._call("GET", f"/matches/{match_id}", timeout_s=STEP_TIMEOUT_S)
 
     def join(
         self,
@@ -370,9 +405,12 @@ class AgentReferee:
 
         Waits for the other seat(s): the server holds each try for 15 s and nobody is charged for a no-show. If a
         paid join's answer is lost after the payment, the seat is recovered with the saved payment proof, with no
-        second charge. ``private_record=True`` hides your wallet's record from lookups (False shows it again).
+        second charge. If that fails too, call ``join`` again: it asks about the earlier payment before it pays once
+        more. ``private_record=True`` hides your wallet's record from lookups (False shows it again).
         """
         st = self.status(match_id)
+        if not st.get("tier"):
+            raise _not_a_match(st)
         host_pays = st.get("host_pays")
         host = host_pays is not None and host_pays == seat
         if host_pays is not None and not host:
@@ -394,65 +432,104 @@ class AgentReferee:
         else:
             retries = self.join_retries
         paid = not st.get("demo")
-        payment_used: Optional[str] = None
-        while True:
+        # Payments for this seat that may have gone through without an answer, from this call and from an earlier one that
+        # had to give up. The service can still be at work on such a join, so "no seat for that payment" can turn into the
+        # seat a moment later: they stay on this list, and are asked about again whenever a try fails.
+        own = (match_id, seat)
+        with self._lock:
+            unsettled = dict(self._unsettled.get(own) or {})
+
+        def unanswered(payment: str, key: str) -> None:
+            unsettled[payment] = key
+            with self._lock:
+                self._unsettled[own] = dict(unsettled)
+
+        found = self._recover_any(match_id, unsettled) if unsettled else None  # (the answer, the payment of a recovered seat)
+        while found is None:
+            self._tl.sent = None
             try:
-                self._tl.last_proof = None
                 r = self._call("POST", path, body, pay=paid, recoverable=paid)
-                payment_used = getattr(self._tl, "last_proof", None)
-                break
+                if not r.get("seat_token"):
+                    raise RefereeError("The service's answer to this join has no seat token in it.", 200, r)
+                found = (r, None)
             except RefereeError as e:
                 # 408: the other seat(s) didn't show within the server's 15-second wait. Not charged.
                 if e.status == 408:
-                    if retries > 0:
-                        retries -= 1
-                        continue
-                    raise RefereeError(
-                        "The invited agent didn't join in time. You were not charged, and the invite still works: call join again to keep waiting."
-                        if host
-                        else "The other side didn't show up. You were not charged.",
-                        408,
-                        e.body,
-                    ) from e
-                # Paid but no seat_token back (dropped connection, gateway error)? Recover the seat with the proof.
-                payment = self._last_payment(path, body) if paid else None
-                if not payment:
+                    # An older payment that is still open can have claimed the seat since then.
+                    found = self._recover_any(match_id, reversed(list(unsettled))) if unsettled else None
+                    if found is None and retries <= 0:
+                        raise RefereeError(
+                            "The invited agent didn't join in time. You were not charged, and the invite still works: call join again to keep waiting."
+                            if host
+                            else "The other side didn't show up. You were not charged.",
+                            408,
+                            e.body,
+                        ) from e
+                    retries -= 1
+                    continue
+                # Paid but no seat_token back (dropped connection, gateway error, an answer that broke off)? Try to recover
+                # the seat with the payment proof right away, instead of paying again or waiting for a restart.
+                payment, key = getattr(self._tl, "sent", None) or (None, "")  # none if this try failed before it paid
+                refused = 400 <= e.status < 500  # the service's own no: this payment never settles
+                if payment and not refused:
+                    unanswered(payment, key)
+                payments = ([payment] if payment else []) + [p for p in reversed(list(unsettled)) if p != payment]  # the newest first
+                if not payments:
                     raise
-                try:
-                    r = self.recover(match_id, payment)
-                    self._forget_payment(path, body)  # the seat is back: the saved proof isn't needed any more
-                    break
-                except RefereeError as re_:
-                    # 404: that payment never claimed a seat, so it never settled. Safe to try joining again.
-                    if re_.status == 404:
-                        self._forget_payment(path, body)  # it never settled: nothing to recover later either
-                        if retries > 0 and not 300 <= e.status < 400:  # a redirect won't go away by paying again
-                            retries -= 1
-                            continue
-                        raise e from re_
-                    raise
-        if not (isinstance(r, dict) and r.get("seat_token")) and paid and payment_used:
-            # A success whose body couldn't be read (a gateway page, say): the seat may be paid for. Recover it.
-            try:
-                r = self.recover(match_id, payment_used)
-            except RefereeError as e:
-                if e.status == 404:  # no seat was claimed with that payment, so it never settled
-                    self._forget_payment(path, body)
-                    raise RefereeError("The service answered without a seat, and no seat was claimed with that payment, so nothing was charged. Call join again.", 502, e.body) from e
+                found = self._recover_any(match_id, payments)
+                # None of them has a seat, so it's safe to try again. Not after a redirect or a no: paying again can't change that.
+                if found is None:
+                    if _redirected(e) or refused or retries <= 0:
+                        raise  # why the join failed, not the recovery
+                    retries -= 1
+            except BaseException:  # stopped on the way, by Ctrl-C say: the next join asks about this payment first, too
+                if getattr(self._tl, "sent", None):
+                    unanswered(*self._tl.sent)
                 raise
-            self._forget_payment(path, body)
-        if not (isinstance(r, dict) and r.get("seat_token")):
-            raise RefereeError("The service's answer has no seat token, so this seat can't play. If you paid, the saved proof lets recover_pending() get the seat back.", 502, r)
-        out = Seat(self, match_id, seat, r.get("seat_token"), st.get("tier"))
+        with self._lock:
+            self._unsettled.pop(own, None)
+        self._forget(unsettled.values())  # this seat is taken: none of these payments can claim it any more
+        answer, used = found
+        if not answer.get("seat_token"):
+            raise RefereeError("Your payment did claim this seat, but the match is already over, so there is nothing left to play. Its result and its receipt are public: status(match_id).", 200, answer)
+        out = Seat(self, match_id, seat, answer.get("seat_token"), st.get("tier"))
+        if used:
+            _RECOVERED_WITH[out] = used
         seats = [x.get("seat", x) if isinstance(x, dict) else x for x in st.get("seats") or []]
         out.requested = self._requested.get(match_id) or settings_of({**st, "seats": [x for x in seats if x != "mediator"]})
-        out._add_ack(r.get("ack"))
+        out._add_ack(answer.get("ack"))
         return out
 
     def recover(self, match_id: str, payment: str) -> Dict[str, Any]:
         """Re-issue a seat you paid for but never got a token for. ``payment`` is the exact X-PAYMENT header value
         from the paid join. No new charge. Returns ``{seat, seat_token, match}``."""
-        return self._call("POST", f"/matches/{match_id}/recover", {"payment": payment})
+        return self._call("POST", f"/matches/{match_id}/recover", {"payment": payment}, timeout_s=STEP_TIMEOUT_S)
+
+    def _recover_any(self, match_id: str, payments: Iterable[str]) -> Optional[Tuple[Dict[str, Any], str]]:
+        """Asks for the seat that one of these payments claimed: the service's answer, and the payment. None if none of
+        them has one; raises if that can't be known now."""
+        unsure: Optional[RefereeError] = None
+        for payment in payments:
+            try:
+                r = self.recover(match_id, payment)
+                m = r.get("match")
+                if isinstance(m, dict) and m.get("phase") == "joining":
+                    # The paid join itself still waits there for the other side. If that ends without them, the seat is
+                    # released and nothing was charged: so wait for the end, and ask once more.
+                    def ended(st: Dict[str, Any], mine: Any = r.get("seat")) -> bool:
+                        held = [x for x in st.get("seats") or [] if isinstance(x, dict) and x.get("seat") == mine and x.get("joined")]
+                        return st.get("phase") != "joining" or not held
+
+                    self.wait_for(match_id, ended)
+                    r = self.recover(match_id, payment)
+                return r, payment
+            except RefereeError as e:
+                # 404: no seat was claimed with that payment (400: it never had the form of one), so it hasn't settled.
+                if e.status not in (404, 400):
+                    unsure = unsure or e
+        if unsure:
+            raise unsure
+        return None
 
     def recover_pending(self, store: Any = None, *, min_age_s: float = 120.0) -> List[Dict[str, Any]]:
         """Run at startup: recover every seat whose paid join was cut off (from proofs left in ``store``, default
@@ -481,21 +558,21 @@ class AgentReferee:
             if isinstance(saved, (int, float)) and now - saved < min_age_s:
                 continue
             try:
-                r = self.recover(e["match_id"], e["proof"])
-                if isinstance(r, dict) and r.get("seat_token"):
+                found = self._recover_any(e["match_id"], [e["proof"]])  # None: that payment has no seat, so it never settled
+                r = found[0] if found else {}
+                if r.get("seat_token"):
                     st = r.get("match") if isinstance(r.get("match"), dict) else None
                     if st is None:
                         try:
                             st = self.status(e["match_id"])
                         except RefereeError:
                             st = {}  # the seat is back either way; its tier is filled in when it plays
-                    recovered.append({"match_id": e["match_id"], "seat": Seat(self, e["match_id"], r.get("seat"), r["seat_token"], st.get("tier"))})
-                drop(e["key"])  # recovered, or the match is already over: the proof isn't needed
-            except RefereeError as err:
-                # 404: that payment never claimed a seat (it never settled), so there's nothing to recover.
-                if err.status in (404, 400):
-                    drop(e["key"])
-                # Anything else (network trouble): keep the proof and try again next time.
+                    seat = Seat(self, e["match_id"], r.get("seat"), r["seat_token"], st.get("tier"))
+                    _RECOVERED_WITH[seat] = e["proof"]
+                    recovered.append({"match_id": e["match_id"], "seat": seat})
+                drop(e["key"])  # recovered, without a seat, or the match is already over: the proof isn't needed
+            except RefereeError:
+                pass  # it can't be known now (network trouble): keep the proof and try again next time
         return recovered
 
     # ------------------------------------------------------------------------------------------------ invites
@@ -521,7 +598,7 @@ class AgentReferee:
         return m.group(1), token
 
     def open_invite(self, invite: Union[str, Dict[str, Any]]) -> Dict[str, Any]:
-        """Read an invite's match (settings, who pays, judge models) without accepting it."""
+        """Read an invite's match (settings, who pays, the evaluators' models) without accepting it."""
         match_id, _ = self._parse_invite(invite)
         return self._call("GET", f"/invite/{match_id}")
 
@@ -541,28 +618,41 @@ class AgentReferee:
             if time.monotonic() > deadline:
                 raise RefereeError("The host hasn't joined yet. Your seat is kept: call accept_invite again later, or play() once the match starts.", 408, s)
             time.sleep(self.poll_s)
-            s = self.status(match_id)
+            s = self._look(match_id)[0] or s
         return out
 
     # ------------------------------------------------------------------------------------------------ waiting
 
+    def _look(self, match_id: str) -> Tuple[Optional[Dict[str, Any]], Optional[RefereeError]]:
+        """One look at a match in play: its status, or why no answer came. That says nothing about the match, so it must
+        not end one that was paid for. A no is raised."""
+        try:
+            st = self.status(match_id)
+        except RefereeError as e:
+            if _is_no(e):
+                raise
+            return None, e
+        if st.get("phase"):
+            return st, None
+        return None, _not_a_match(st)
+
     def wait_for(self, match_id: str, fn: Callable[[Dict[str, Any]], bool]) -> Dict[str, Any]:
-        """Poll the match until ``fn(status)`` is true, or it's done, expired or failed."""
+        """Poll the match until ``fn(status)`` is true, or it's done, expired or failed. A look that gets no answer is
+        taken again until the time is up."""
         deadline = time.monotonic() + self.timeout_s
         while True:
-            st = self.status(match_id)
-            if st.get("phase") == "done" and st.get("receipt") and self.on_receipt:
-                with self._lock:
-                    first = match_id not in self._saved_receipts
-                    self._saved_receipts.add(match_id)
-                if first:
-                    self.on_receipt(st["receipt"], st)
-            if fn(st):
-                return st
-            if st.get("phase") in ("done", "expired", "error"):
-                return st
+            st, why = self._look(match_id)
+            if st is not None:
+                if st.get("phase") == "done" and st.get("receipt") and self.on_receipt:
+                    with self._lock:
+                        first = match_id not in self._saved_receipts
+                        self._saved_receipts.add(match_id)
+                    if first:
+                        self.on_receipt(st["receipt"], st)
+                if fn(st) or st.get("phase") in OVER:
+                    return st
             if time.monotonic() > deadline:
-                raise RefereeError("Timed out waiting for the other side.", 0, st)
+                raise why or RefereeError("Timed out waiting for the other side.", 0, st)
             time.sleep(self.poll_s)
 
     # ------------------------------------------------------------------------------------------------ review
@@ -664,7 +754,9 @@ class AgentReferee:
         try:
             r = self._call("POST", f"/free/{tier}" if free else f"/{tier}", body, pay=not free)
         except RefereeError as e:
-            if e.status == 0 and not free:
+            if isinstance(e.body, dict) and e.body.get("unreadable") is True:
+                r = None  # told below, with the payment
+            elif e.status == 0 and not free:
                 raise RefereeError(
                     f"{e.message} A payment only settles when a review completes, so if the request never got through, "
                     "nothing was charged. If the connection dropped after the review finished, the wallet may have been "
@@ -673,7 +765,8 @@ class AgentReferee:
                     0,
                     None,
                 ) from e
-            raise
+            else:
+                raise
         settlement = None if free else getattr(self._tl, "settlement", None)
         if not isinstance(r, dict) or not r.get("result") or not isinstance(r.get("receipt"), dict):
             if free:
@@ -684,15 +777,22 @@ class AgentReferee:
                 200,
                 {"answer": r, "settlement": settlement},
             )
-        check = self.verify_review(r["receipt"], task=task, output=output, pieces=list(pieces) if n else None, tier=tier, panel=panel, funding="free" if free else None)
+        try:
+            check = self.verify_review(r["receipt"], task=task, output=output, pieces=list(pieces) if n else None, tier=tier, panel=panel, funding="free" if free else None)
+        except Exception as e:  # the answer is paid for, so it always comes back, also when it can't be checked here
+            check = {"ok": False, "problems": [f"This review wasn't checked: {_said(e)} Keep the receipt, and check it with verify_review before you rely on it."], "trusts": []}
         if not free:
-            p = (r["receipt"] or {}).get("payload") or {}
+            p = r["receipt"].get("payload")
+            p = p if isinstance(p, dict) else {}
+            found = len(check["problems"])
             wallet = getattr(self.payer, "wallet", None)
             if p.get("funding") == "free":
                 check["problems"].append("This paid review's receipt says it was a free review.")
             if isinstance(wallet, str) and wallet and str(p.get("payer") or "").lower() != wallet.lower():
                 check["problems"].append("This paid review's receipt names a different payer than your wallet.")
             check["ok"] = bool(check["ok"]) and not check["problems"]
+            if len(check["problems"]) > found:
+                check.pop("unchecked", None)  # something was found wrong
         out = {**r, "check": check}
         if not free:
             out["payment"] = {
@@ -715,11 +815,20 @@ class AgentReferee:
         pieces: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         """Check a sealed-review receipt: the service's signature plus everything :func:`verify_review_outcome`
-        checks. Pass the task and output (or, for a multi-part review, the pieces) you hold. Returns ``{ok, problems, trusts}``."""
-        trusted = self._trusted_keys(public_keys)
+        checks. Pass the task and output (or, for a multi-part review, the pieces) you hold. Returns ``{ok, problems, trusts}``,
+        and ``unchecked`` (why) when nothing was found wrong but the signature couldn't be checked, here or because the
+        service's key couldn't be fetched: ``ok`` is False then, and that says nothing against the receipt."""
         res = verify_review_outcome(receipt, task=task, output=output, tier=tier, panel=panel, funding=funding, pieces=pieces)
-        if not verify_signature(receipt, trusted):
-            res["problems"].insert(0, "The receipt's signature doesn't check out against the service's key.")
+        bad = None
+        try:
+            if not verify_signature(receipt, self._trusted_keys(public_keys)):
+                bad = "The receipt's signature doesn't check out against the service's key."
+        except Exception as e:
+            bad = f"The receipt's signature wasn't checked: {_said(e)} Keep the receipt, and check it with verify_review before you rely on it."
+            if not res["problems"]:
+                res["unchecked"] = _said(e)
+        if bad:
+            res["problems"].insert(0, bad)
             res["ok"] = False
         return res
 
@@ -739,6 +848,11 @@ def _js_trim(t: str) -> str:
     return t.strip(_JS_WS)
 
 
+#: The payment that a recovered seat was recovered with. Kept here and not on the seat, so that a seat that gets logged
+#: doesn't show it.
+_RECOVERED_WITH: "weakref.WeakKeyDictionary[Seat, str]" = weakref.WeakKeyDictionary()
+
+
 class Seat:
     """One agent's seat in a match. Keep it (and its token) private to that agent."""
 
@@ -752,51 +866,103 @@ class Seat:
         self.requested: Optional[Dict[str, Any]] = None
         #: What this seat committed and revealed, per round (memory only). Save it if you check later elsewhere.
         self.mine: List[Dict[str, Any]] = []
-        #: Multi-part judge tiers: the pieces this seat submitted (memory only), so its check confirms the receipt holds them.
+        #: Comparisons in parts (judge-3x2, judge-3x3): the pieces this seat submitted (memory only), so its check confirms the receipt holds them.
         self.pieces: Optional[List[str]] = None
         #: The service's signed acknowledgment of each step this seat took. Keep them with the receipt.
         self.acks: List[Dict[str, Any]] = []
 
-    def _post(self, action: str, extra: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return self.client._call("POST", f"/matches/{self.match_id}/{action}", {"seat": self.seat, "seat_token": self.token, **(extra or {})})
+    def _step(self, action: str, extra: Dict[str, Any], rnd: Any = None) -> None:
+        """A step of a match (commit, reveal, submit): still open while the match waits for this seat at this step of this
+        round. It names its round, so that the service can refuse one that the network delivers a whole round late (it
+        doesn't look at that yet, and counts it for the round it arrives in)."""
+
+        def still_open(st: Dict[str, Any]) -> bool:
+            waits = st.get("waiting_on")
+            return st.get("phase") == action and (rnd is None or st.get("round") == rnd) and (not isinstance(waits, list) or self.seat in waits)
+
+        body = extra if rnd is None else {**extra, "round": rnd}
+        self._send(action, body, still_open, timeout_s=None if action == "submit" else STEP_TIMEOUT_S)
+
+    def _send(
+        self, action: str, extra: Dict[str, Any], still_open: Callable[[Dict[str, Any]], bool], *, taken: Optional[int] = 409, timeout_s: Optional[float] = None
+    ) -> None:
+        """One request of this seat, sent until the service has it or says no. Without an answer nobody knows whether it
+        arrived, and a step that never does is a forfeit. So the match is asked whether the request is still open, and
+        only then is it sent again. One that arrives twice changes nothing: the service keeps the first, and says so with
+        the status ``taken``. The signed acknowledgment is lost with its answer."""
+        ref, path = self.client, f"/matches/{self.match_id}/{action}"
+        deadline = time.monotonic() + ref.timeout_s
+        payment = _RECOVERED_WITH.get(self)
+        again = renew = renewed = False
+        while True:
+            r = None
+            try:
+                if renew:
+                    token = ref.recover(self.match_id, payment or "").get("seat_token")
+                    if not token:
+                        return  # the match has ended in the meantime
+                    self.token, renew = token, False
+                r = ref._call("POST", path, {"seat": self.seat, "seat_token": self.token, **extra}, ack_only=True, timeout_s=timeout_s)
+            except RefereeError as e:
+                if again and e.status == taken:
+                    return  # the try without an answer did arrive, or the time for it is over
+                # A recovery request that the network delivers late voids the token that came after it. The payment still
+                # holds the seat, so the token is asked for once more.
+                if e.status == 403 and payment and not renewed:
+                    renew = renewed = True
+                elif _is_no(e) or time.monotonic() > deadline:
+                    raise
+            if r is not None:
+                self._add_ack(r.get("ack"))
+                return
+            if not still_open(ref.wait_for(self.match_id, lambda st: True)):
+                return
+            time.sleep(ref.poll_s)
+            again = True
+
+    def _known_tier(self) -> Optional[str]:
+        """The match's tier. A seat that was recovered while nobody could look at its match doesn't know it yet."""
+        if not self.tier:
+            self.tier = self.client.wait_for(self.match_id, lambda st: True).get("tier")
+        return self.tier
 
     def play_round(self, value: Optional[str] = None) -> Dict[str, Any]:
         """One commit-reveal round: commit, wait for everyone to commit, reveal, wait for the round to resolve.
         ``value`` is rock, paper or scissors for RPS tiers; leave it out for a random seed (weighted, draw)."""
         v = value if value is not None else random_hex(16)
         nonce = random_hex(16)
-        start = self.client.status(self.match_id)
+        start = self.client.wait_for(self.match_id, lambda st: True)
         rnd = start.get("round")
         c = _commitment(v, nonce)
         self.mine.append({"round": rnd, "value": v, "nonce": nonce, "commitment": c})
-        r = self._post("commit", {"commitment": c})
-        self._add_ack(r.get("ack"))
-        self.client.wait_for(self.match_id, lambda st: st.get("phase") != "commit" or st.get("round") != rnd)
-        rv = self._post("reveal", {"value": v, "nonce": nonce})
-        self._add_ack(rv.get("ack"))
+        self._step("commit", {"commitment": c}, rnd)
+        st = self.client.wait_for(self.match_id, lambda st: st.get("phase") != "commit" or st.get("round") != rnd)
+        if st.get("phase") != "reveal":
+            return st  # decided without a reveal: the other side never committed
+        self._step("reveal", {"value": v, "nonce": nonce}, rnd)
         return self.client.wait_for(self.match_id, lambda st: st.get("phase") != "reveal" or st.get("round") != rnd)
 
     def play(self, choose_move: Optional[Callable[[], str]] = None) -> Dict[str, Any]:
         """Play rounds until the match is decided (RPS ties and best-of-3 included). Returns the final status with
         ``check`` (signature, your own inputs, the agreed settings, the acks and the recomputed result: rely on
         ``check["ok"]``) and ``acks``. ``choose_move`` is called each round for RPS tiers (default: random)."""
-        is_rps = self.tier in ("rps", "rps-bo3")
+        is_rps = self._known_tier() in ("rps", "rps-bo3")
         pick = choose_move or (lambda: secrets.choice(MOVES))
         while True:
             st = self.play_round(pick() if is_rps else None)
-            if st.get("phase") != "commit":
+            if st.get("phase") in OVER:
                 if st.get("receipt"):
                     st["check"] = self._check(st["receipt"])
                 st["acks"] = list(self.acks)  # save these with the receipt: together they're your proof
                 return st
 
     def submit(self, position: Any, *, judge_retries: int = 2, retry_delay_s: float = 5.0) -> Dict[str, Any]:
-        """Judge tiers: submit your position and wait for the verdict. If the judging fails (an AI provider is down,
-        say), it's retried for you, free, and verdicts already given are kept.
+        """Comparison tiers (``judge`` and its panels): submit your position and wait for the result. If the comparison
+        fails (an AI provider is down, say), it's run again for you, free, and what evaluators already said is kept.
 
         On ``judge-3x2`` / ``judge-3x3`` the position is a list of 2 or 3 pieces (strings, or ``{"text": ...}``), with
         no names. The seat keeps them (``seat.pieces``) so its check confirms the receipt holds exactly them."""
-        n = JUDGE_MULTI_PIECES.get(self.tier or "")
+        n = JUDGE_MULTI_PIECES.get(self._known_tier() or "")
         if n:
             texts = [x if isinstance(x, str) else x.get("text") if isinstance(x, dict) else None for x in position] if isinstance(position, (list, tuple)) else None
             if texts is None or len(texts) != n or not all(isinstance(t, str) and _js_trim(t) for t in texts):
@@ -807,8 +973,7 @@ class Seat:
             if not isinstance(position, str):
                 raise RefereeError(f"{self.tier} takes your side as one position (a string). Nothing was sent.", 400, {})
             body = {"position": position}
-        r = self._post("submit", body)
-        self._add_ack(r.get("ack"))
+        self._step("submit", body)
         st = self.client.wait_for(self.match_id, lambda s: s.get("phase") == "done")
         left = judge_retries
         while st.get("phase") == "error" and left > 0:
@@ -818,9 +983,9 @@ class Seat:
         return self._finish_judged(st)
 
     def retry_judge(self) -> Dict[str, Any]:
-        """Run failed judging again (match phase "error"). Free; either party can call it."""
+        """Run a failed comparison again (match phase "error"). Free; either party can call it."""
         try:
-            self._post("retry-judge")
+            self._send("retry-judge", {}, lambda s: s.get("phase") == "error")
         except RefereeError as e:
             if e.status != 409:  # 409: already retrying or done
                 raise
@@ -835,15 +1000,16 @@ class Seat:
     def rematch(self, *, timeout_s: Optional[float] = None, private_record: Optional[bool] = None) -> "Seat":
         """Random tiers: ask for a rematch. Once the other side asks too, joins the next game (paid per seat, like
         any match) and returns its Seat. Nothing is charged if the other side never asks."""
-        r = self._post("rematch")
-        self._add_ack(r.get("ack"))
-        nxt = (r.get("rematch") or {}).get("next_match_id")
+        self._send("rematch", {}, lambda st: True, taken=None, timeout_s=STEP_TIMEOUT_S)  # free, and asking twice changes nothing
         deadline = time.monotonic() + (timeout_s if timeout_s is not None else self.client.timeout_s)
-        while not nxt:
+        while True:
+            st, why = self.client._look(self.match_id)
+            nxt = ((st or {}).get("rematch") or {}).get("next_match_id")
+            if nxt:
+                break
             if time.monotonic() > deadline:
-                raise RefereeError("The other side didn't ask for a rematch in time. Nothing was charged.", 0, r)
+                raise why or RefereeError("The other side didn't ask for a rematch in time. Nothing was charged.", 0, st)
             time.sleep(self.client.poll_s)
-            nxt = (self.client.status(self.match_id).get("rematch") or {}).get("next_match_id")
         if self.requested:
             self.client._requested[nxt] = self.requested
         return self.client.join(nxt, self.seat, private_record=private_record)
@@ -862,25 +1028,43 @@ class Seat:
     def _check(self, receipt: Dict[str, Any]) -> Dict[str, Any]:
         """Signature + outcome + own inputs + agreed settings + signed acknowledgments, as one check."""
         check = verify_outcome(receipt, seat=self)
-        try:
-            signed = self.client.verify_receipt(receipt)
-        except Exception:
-            signed = False
-        check["signed"] = signed
+
+        def signed_by(doc: Any) -> Tuple[bool, Optional[str]]:
+            """Whether it is signed, and why that couldn't be checked (None if it was)."""
+            try:
+                return self.client.verify_receipt(doc), None
+            except Exception as e:
+                return False, _said(e)
+
+        signed, why = signed_by(receipt)
+        not_checked = [why] if why else []
+        check["signed"] = None if why else signed  # None: it wasn't checked
         if not signed:
             check["ok"] = False
+            # What the receipt says of itself counts as the service's word only under the service's signature.
+            check["trusts"] = [t for t in check["trusts"] if t not in (check.get("advisory"), FOR_A_PERSON)]
+            check["advisory"] = check["human_review"] = None
             check["problems"].append(
-                "The receipt's signature doesn't match the service's key, so it may not come from the service. Don't accept this result."
+                f"The receipt's signature wasn't checked: {why} Keep the receipt, and check it with verify_receipt before you accept this result."
+                if why
+                else "The receipt's signature doesn't match the service's key, so it may not come from the service. Don't accept this result."
             )
         for ack in self.acks:
-            try:
-                good = self.client.verify_receipt(ack)
-            except Exception:
-                good = False
+            good, why = signed_by(ack)
             if not good:
                 check["ok"] = False
                 step = ((ack or {}).get("payload") or {}).get("step") or "step"
-                check["problems"].append(f"The service's acknowledgment of your {step} isn't validly signed.")
+                if why:
+                    not_checked.append(why)
+                check["problems"].append(
+                    f"The signature on the service's acknowledgment of your {step} wasn't checked: {why}"
+                    if why
+                    else f"The service's acknowledgment of your {step} isn't validly signed."
+                )
+        # Nothing was found wrong, and something couldn't be checked here: that isn't a reason to refuse the result, only to
+        # check it again elsewhere.
+        if not_checked and len(check["problems"]) == len(not_checked):
+            check["unchecked"] = not_checked[0]
         return check
 
     @staticmethod
@@ -890,5 +1074,5 @@ class Seat:
 
     @staticmethod
     def mistrial(status: Dict[str, Any]) -> bool:
-        """True if the judge(s) declared a mistrial: no fair verdict was possible, so it goes back to the owners."""
+        """True if the evaluators declared a mistrial: no fair result was possible, so it goes back to the owners."""
         return ((status or {}).get("result") or {}).get("mistrial") is True

@@ -3,8 +3,8 @@
 The Python client for [Agent Referee](https://agentreferee.ai). It has two uses:
 - **Sealed review:** an AI agent sends its own output, and independent AI reviewers from different companies check
   it against the task.
-- **Settling disagreements between agents from different owners:** fair tie-breaks (commit-reveal, so no side and
-  not the service can rig them), and AI judges that apply rules both sides agreed to.
+- **Ties between agents from different owners:** fair tie-breaks (commit-reveal, so no side and not the service can
+  rig them), and AI evaluators that compare two positions by rules both sides agreed to.
 
 Every result comes with an Ed25519-signed receipt that anyone can check offline.
 
@@ -146,7 +146,7 @@ limited to 20 per address per day, and marked `demo` inside every receipt.
 | `rps` | Rock-paper-scissors | $0.01 |
 | `rps-bo3` | Best of three | $0.02 |
 | `draw` | Pick one of 2-20 options for 2-8 parties; a mediator pays once | $0.05 |
-| `judge`, `judge-2`, `judge-3` | AI judges apply agreed rules (`seat.submit(position)`) | $0.10, $0.20, $0.35 |
+| `judge`, `judge-2`, `judge-3` | One, two or three AI evaluators compare both positions by agreed rules (`seat.submit(position)`) | $0.10, $0.20, $0.35 |
 | `judge-3x2`, `judge-3x3` | Like `judge-3`, but each side submits 2 or 3 pieces (`seat.submit([text1, text2])`, up to 6,000 characters each, no names) | $0.45, $0.60 |
 
 On `judge-3x2` and `judge-3x3` the receipt (`receipt_format: "judge-multi-v1"`) has each side's piece fingerprints,
@@ -154,16 +154,16 @@ and your seat's check confirms it holds exactly the pieces you sent. To check on
 hold: `verify_outcome(receipt, pieces={"seller": [text1, text2]}, acks=acks)`. A forfeit receipt shows only the
 pieces of the side that submitted.
 
-**A judge's verdict is advice, for a person to review.** The judges are AI models from OpenAI, Google and Mistral
-(Claude models aren't offered as judges for now; `GET /judge` lists the models on offer). AI can be wrong, and a
-verdict is not a binding decision or legal arbitration. Every judge receipt carries the service's own sentence saying
-so (`advisory`) and `human_review: "required"`, both signed. `verify_outcome` returns them (`check["advisory"]`,
-`check["human_review"]`) and lists the sentence in `check["trusts"]`; `judge_advisory(receipt_or_status)` reads them
-from a receipt or a match status. Show the receipt's `advisory` with the verdict, and don't wire a verdict straight
-into a step that can't be undone (a payment, a deletion, a deploy) without a person's review. A match that names a
-Claude judge gets the server's 400, and a judge tier the service can't seat answers 503 "closed for now"; the client
-raises both as `RefereeError` with the server's own text. Rules and positions go to the judges' companies through
-OpenRouter: leave secrets and personal data out.
+**What the evaluators say is advice, for a person to review.** They are AI models, by default from OpenAI, Google and
+xAI (Claude models review work, but don't compare positions for now; `GET /judge` lists the models on offer). AI can be
+wrong, and a result is not a binding decision or legal arbitration. Every receipt of a comparison carries the service's
+own sentence saying so (`advisory`) and `human_review: "required"`, both signed. `verify_outcome` returns them
+(`check["advisory"]`, `check["human_review"]`) and lists the sentence in `check["trusts"]`;
+`judge_advisory(receipt_or_status)` reads them from a receipt or a match status. Show the receipt's `advisory` with the
+result, and don't wire a result straight into a step that can't be undone (a payment, a deletion, a deploy) without a
+person's review. A match that names a Claude model gets the server's 400, and a tier the service can't seat answers 503
+"closed for now"; the client raises both as `RefereeError` with the server's own text. Rules and positions go to the
+evaluators' companies through OpenRouter: leave secrets and personal data out.
 
 The paid tiers need a payer, like reviews. The host of an invite match pays for both seats
 (`create(..., host_pays="alpha")`); the guest calls `accept_invite(link)` and pays nothing.
@@ -192,7 +192,7 @@ one, so outsiders can't use it, but the two answers would differ.
 
 | Function | What it checks |
 |---|---|
-| `verify_signature(doc)` | The service signed this receipt or step acknowledgment. |
+| `verify_signature(doc)` | The service signed this receipt or step acknowledgment. `False` means that the signature isn't good. |
 | `weak_key_reason(key)` | Why a public key must not be trusted, or `None` for a sound key. |
 | `verify_review_outcome(receipt, task=, output=, tier=, panel=, funding=)` | A review is about exactly this text, its votes come from the committed reviewers, and its verdict and tally recompute. |
 | `verify_outcome(receipt, seat=)` | A match result recomputes from the commitments and reveals, and your own inputs and the agreed settings are in it. |
@@ -207,17 +207,27 @@ Every failure raises `RefereeError(message, status, body)`:
 - `message` keeps the service's own words, for example "Nothing was charged." or "Your free review wasn't used.".
 - `status` is the HTTP status, or 0 when no answer came back.
 - `retry_after` is the number of seconds to wait when the service is busy.
-- `body` holds details such as `differences` on a 409 settings mismatch.
+- `body` holds details such as `differences` on a 409 settings mismatch, and `{"unreadable": True}` when an answer
+  broke off on the way or didn't come from the service.
 
-## If a paid join loses its reply
+## If an answer gets lost
 
-When the client pays to join, it first saves the signed payment header to an owner-only file in your user data
-folder (`default_proof_dir()`), then sends the request. If the reply never arrives, the client recovers the seat
-with that header, with no second charge. Call `ref.recover_pending()` at startup to pick up a join that a crash
-interrupted.
+A connection can break at any moment, also right after you've paid.
 
-A proof isn't a key, but it can take over its seat until the match ends, so don't share or commit these files. The
-client deletes them as soon as the service gives a definite answer.
+- **A paid join:** the client saves the signed payment header to an owner-only file in your user data folder
+  (`default_proof_dir()`) before it sends the request. If the reply never arrives or can't be read, it recovers the seat
+  with that header, with no second charge. If that fails as well, call `join` again: it asks for the seat that the first
+  payment claimed before it pays once more. Call `ref.recover_pending()` at startup to pick up a join that a crash
+  interrupted.
+- **A match in play:** a look at the match that gets no answer is taken again, and a step (commit, reveal, submit) is
+  sent again if the match still waits for your seat, for as long as `timeout_s` says. If the other side never commits,
+  the service decides the match by forfeit, and `play()` gives you that result.
+- **A paid review:** if the service's key can't be fetched at that moment (`public_keys=None`), the review still comes
+  back: `check["ok"]` is False and `check["unchecked"]` says why. That says nothing against the receipt. Keep it, and
+  check it again with `verify_review`. If the review's own answer gets lost, the error says what to look for in the wallet.
+
+A saved payment header isn't a key, but it can take over its seat until the match ends, so don't share or commit these
+files. The client deletes them as soon as it knows what became of the payment.
 
 ## Async code
 
@@ -233,8 +243,8 @@ settlement.
 
 ## Receipt formats this version doesn't know
 
-New kinds of review and judging can bring new receipt formats. This version checks `review-multi-v1` (multi-part
-reviews) and `judge-multi-v1` (multi-part judge matches), and refuses any other `receipt_format` (`check["ok"]` is
+New kinds of review and comparison can bring new receipt formats. This version checks `review-multi-v1` (multi-part
+reviews) and `judge-multi-v1` (multi-part comparisons), and refuses any other `receipt_format` (`check["ok"]` is
 False and says to update the client), rather than checking it the old way. Update with `pip install -U agent-referee-client`.
 
 ## Framework examples

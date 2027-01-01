@@ -237,11 +237,29 @@ def weak_key_reason(key: Any) -> Optional[str]:
     return _weak_key_reason(key)
 
 
+#: The deepest payload that is ever taken for a signed one: the service signs 6 levels at most. A payload nested some
+#: thousand levels deep would stop the check with an error, so a forged receipt would read as one that couldn't be checked.
+MAX_DEPTH = 64
+
+
+def _too_deep(value: Any) -> bool:
+    """Counted level by level, as the JavaScript client counts, so both give the same answer."""
+    level, depth = [value], 0
+    while level:
+        if depth > MAX_DEPTH:
+            return True
+        inner = (x for v in level if isinstance(v, (dict, list, tuple)) for x in (v.values() if isinstance(v, dict) else v))
+        level = list({id(x): x for x in inner}.values())  # each once: a payload that holds itself twice would double each time
+        depth += 1
+    return False
+
+
 def verify_signature(doc: Any, public_keys: Iterable[str] = (PUBLIC_KEY,)) -> bool:
     """True if a receipt or step acknowledgment was signed by one of ``public_keys`` (base64 Ed25519 keys).
 
     Offline: no network. Defaults to the pinned official key. This checks who signed the document; the other
-    functions here check what it says. A key ``weak_key_reason`` refuses is never trusted.
+    functions here check what it says. A key ``weak_key_reason`` refuses is never trusted. False means that the
+    signature isn't good; where the signature library can't check one at all, its error is raised.
     """
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
@@ -253,17 +271,26 @@ def verify_signature(doc: Any, public_keys: Iterable[str] = (PUBLIC_KEY,)) -> bo
     trusted = [k for k in public_keys if k and weak_key_reason(k) is None]
     named = _get(doc, "public_key")
     candidates = [k for k in trusted if k == named] if _truthy(named) else trusted
+    # Whoever hands over a receipt chooses its payload and signature, so nothing about them may end in an error: what can't
+    # be read, measured or written out again is nothing that the service signed.
     try:
-        data = canonical_json(doc["payload"]).encode("utf-8")
         sig = _b64decode(doc["signature"])
-    except (TypeError, ValueError, binascii.Error):
+        if base64.b64encode(sig).decode("ascii") != doc["signature"] or _too_deep(doc["payload"]):
+            return False  # one signature, one text: the decoding overlooks blanks and spare bits
+        data = canonical_json(doc["payload"]).encode("utf-8")
+    except (TypeError, ValueError, binascii.Error, RecursionError):
         return False
+    stopped: Optional[BaseException] = None
     for k in candidates:
         try:
             Ed25519PublicKey.from_public_bytes(_b64decode(k)).verify(sig, data)
             return True
         except (InvalidSignature, ValueError, TypeError, binascii.Error):
             continue
+        except Exception as e:  # the library can't check Ed25519 here, say: another key's signature may still be good
+            stopped = e
+    if stopped:
+        raise stopped
     return False
 
 
@@ -855,6 +882,12 @@ def find_contradictions(receipt: Any, acks: Iterable[Any] = ()) -> List[Dict[str
     return out
 
 
+#: What verify_outcome lists in ``trusts`` for a verdict that the service marks for a person.
+FOR_A_PERSON = (
+    "The service marks this verdict for a person's review (human_review: required). Don't act on it in a step "
+    "that can't be undone until someone has reviewed it.")
+
+
 def judge_advisory(doc: Any) -> Dict[str, Any]:
     """The advisory note on a judge-tier verdict, read from a receipt, its payload or a match status: the service's own
     sentence (``advisory``) and its human-review marker (``human_review``, ``"required"`` on every judge tier). Both
@@ -921,9 +954,7 @@ def verify_outcome(
     if adv["advisory"]:
         trusts.append(adv["advisory"])  # the receipt's own words, signed (judge spec §9): not a copy kept here
     if adv["human_review_required"]:
-        trusts.append(
-            "The service marks this verdict for a person's review (human_review: required). Don't act on it in a step "
-            "that can't be undone until someone has reviewed it.")
+        trusts.append(FOR_A_PERSON)
 
     def done(recomputed: bool) -> Dict[str, Any]:
         return {"ok": not problems, "recomputed": recomputed, "problems": problems, "trusts": trusts, "evidence": evidence,

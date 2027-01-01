@@ -71,6 +71,8 @@ def test_an_older_receipt_without_the_fields_gets_no_advisory_line():
 def test_the_servers_own_text_for_the_new_answers_reaches_the_caller(status, error):
     class H(BaseHTTPRequestHandler):
         def _answer(self):
+            # Read what was sent first: Windows ends the connection of a server that closes it with unread bytes.
+            self.rfile.read(int(self.headers.get("content-length") or 0))
             body = json.dumps({"error": error}).encode()
             self.send_response(status)
             self.send_header("content-type", "application/json")

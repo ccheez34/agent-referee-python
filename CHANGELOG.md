@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.5.2 (Jan 1, 2027)
+
+- **A lost step doesn't forfeit a paid match.** One commit, reveal or submit that got no answer ended `play()` or
+  `submit()` with an error, and a step that never arrived is a forfeit. Now it is sent again if the match still waits for
+  this seat. A look at the match that gets no answer (no connection, a 5xx, a 429, an answer that broke off) is taken
+  again, for as long as `timeout_s` says. Running a failed comparison again, and a rematch, work the same way. A look, a
+  commit and a reveal wait 30 seconds at most for their answer, so a connection that has gone silent doesn't use up the
+  step's time.
+- **A match that the other side walks away from gives its result.** If the other side never commits, the service decides
+  the match by forfeit. `play()` ended with an error then ("Not accepting reveals"); now the winner gets the result and its
+  receipt. And `play()` gives back a match only once it's decided, expired or failed.
+- **A paid seat isn't lost with its answer.** If the answer to a paid `join` and its recovery were both lost, calling
+  `join` again paid once more, and the second payment's proof took the first one's place, in memory and in the store: the
+  first seat couldn't be recovered any more. Now each proof has a key of its own, and `join` first asks for the seat that
+  the earlier payment claimed, also after a `join` that was stopped halfway (Ctrl-C, say). A seat that is recovered while the service still waits for the other side is given back
+  once the match has begun, by `join` and by `recover_pending`. If the network delivers an old recovery request late, the
+  newer token stops working: a recovered seat asks for its token once more then.
+- **A paid review comes back also when it can't be checked.** With `public_keys=None`, a service key that couldn't be
+  fetched cost the answer of a paid review. It comes back now with `check["ok"]` False and the reason in
+  `check["unchecked"]`.
+- **"Couldn't be checked" is no longer told as "not signed".** A finished match said that its receipt's signature
+  "doesn't match the service's key" also when the check had stopped with an error. Now it says that the signature wasn't
+  checked, and why (`check["signed"]` is None). What a receipt says of itself (`advisory`, `human_review`) is listed only
+  under the service's signature.
+- **An answer that can't be read is an error.** A 2xx that broke off or isn't a JSON object read as an empty answer, so a
+  look at a match could pass for one that had moved on. It's a `RefereeError` now, with the HTTP status and
+  `body == {"unreadable": True}`.
+- **One signature, one text.** A receipt whose signature is written another way (a blank in it, no padding, other spare
+  bits) reads as not signed, and so does a payload nested deeper than 64 levels (the service signs 6 at most), which used
+  to stop the check with a `RecursionError`. The same as in the JavaScript client 0.13.2.
+- **A folder that can't be synced doesn't stop a paid request.** Some network and container file systems can't. The proof
+  is written and in its place by then; a real I/O error still stops it.
+- **The pages say what the `judge` tiers do: they compare.** AI evaluators compare two positions by rules that both sides
+  agreed to, and the result is advice. Every name in the code, in the API and in receipts is as it was.
+
 ## 0.5.1 (Dec 13, 2026)
 
 - **Weak keys are never trusted.** `verify_signature` now checks each key it is given and skips any that is a

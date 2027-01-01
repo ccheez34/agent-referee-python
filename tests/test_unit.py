@@ -1,8 +1,10 @@
 """Client behaviour with a scripted transport: no network, no Node."""
 
 import base64
+import errno
 import json
 import os
+import stat
 
 import pytest
 
@@ -171,11 +173,65 @@ def test_signature_base64_like_atob():
     payload = {"type": "review", "x": "😀"}
     sig = base64.b64encode(sk.sign(canonical_json(payload).encode())).decode()
     assert verify_signature({"payload": payload, "signature": sig}, [pk])
-    assert verify_signature({"payload": payload, "signature": sig.rstrip("=")}, [pk])  # atob accepts no padding
+    # One signature has one text: the same bytes written another way read as not signed (0.5.2, as the JS client 0.13.2).
+    letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    spare = sig[:85] + letters[letters.index(sig[85]) ^ 1] + "=="
+    assert base64.b64decode(spare) == base64.b64decode(sig) and spare != sig
+    for text in (spare, " " + sig, sig + "\n", sig[:40] + " " + sig[40:], sig.rstrip("="), [sig], sig.encode()):
+        assert verify_signature({"payload": payload, "signature": text}, [pk]) is False, text
     assert not verify_signature({"payload": payload, "signature": sig[:-4] + "!!!!"}, [pk])
     assert not verify_signature({"payload": payload, "signature": sig, "public_key": "other"}, [pk])
     assert not verify_signature({"payload": {}, "signature": sig}, [pk])
     assert not verify_signature({"payload": payload}, [pk])
+
+
+def _signed(payload):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    sk = Ed25519PrivateKey.generate()
+    pk = base64.b64encode(sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)).decode()
+    return {"payload": payload, "signature": base64.b64encode(sk.sign(canonical_json(payload).encode())).decode()}, pk
+
+
+def _nested(levels):
+    v = {"a": 1}
+    for _ in range(levels - 1):
+        v = {"a": v}
+    return v
+
+
+def test_a_payload_deeper_than_the_service_ever_signs_is_never_taken_for_a_signed_one():
+    for levels, good in ((6, True), (60, True), (64, True), (65, False), (70, False)):
+        doc, pk = _signed(_nested(levels))
+        assert verify_signature(doc, [pk]) is good, levels
+    doc, pk = _signed({"a": 1})
+    loop = {}
+    loop["a"] = loop
+    loop["b"] = [loop, loop]
+    for payload in (_nested(3000), _nested(20000), loop, {"a": object()}, {"a": [b"bytes"]}):  # an answer, never an error
+        assert verify_signature({**doc, "payload": payload}, [pk]) is False
+
+
+def test_where_the_library_cannot_check_a_signature_it_says_so_and_never_that_it_is_bad(monkeypatch):
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives.asymmetric import ed25519
+
+    doc, pk = _signed({"a": 1})
+    _, other = _signed({"a": 1})
+    real = ed25519.Ed25519PublicKey.from_public_bytes
+
+    def cannot(data):
+        if data == base64.b64decode(other):
+            raise UnsupportedAlgorithm("no Ed25519 here")
+        return real(data)
+
+    monkeypatch.setattr(ed25519.Ed25519PublicKey, "from_public_bytes", staticmethod(cannot))
+    with pytest.raises(UnsupportedAlgorithm):
+        verify_signature(doc, [other])
+    assert verify_signature(doc, [other, pk]) is True  # another key's signature is good
+    with pytest.raises(UnsupportedAlgorithm):
+        verify_signature({**doc, "payload": {"a": 2}}, [other, pk])
 
 
 def test_canonical_json_refuses_what_json_cant_hold():
@@ -305,6 +361,47 @@ def test_file_store_replaces_atomically(tmp_path):
     s.save("k", "ONE", {})
     s.save("k", "TWO", {})
     assert [e["proof"] for e in s.list()] == ["TWO"] and not [n for n in os.listdir(tmp_path / "p") if n.endswith(".tmp")]
+
+
+def test_file_store_writes_each_proof_into_a_file_of_its_own(tmp_path, monkeypatch):
+    s = FileProofStore(str(tmp_path / "p"))
+    s.save("k", "ONE", {})
+    [name] = os.listdir(tmp_path / "p")
+    left = tmp_path / "p" / (name + ".tmp")  # by a crash, say, and open to others
+    left.write_text("old")
+    os.chmod(left, 0o644)
+    if os.name == "posix":  # Windows doesn't remove a file that somebody has open
+        with open(left) as somebody:
+            s.save("k", "TWO", {})
+            assert somebody.read() == "old", "who has the old file open doesn't get to read the new proof in it"
+        assert (os.stat(tmp_path / "p" / name).st_mode & 0o777) == 0o600
+    else:
+        s.save("k", "TWO", {})
+    assert [e["proof"] for e in s.list()] == ["TWO"] and os.listdir(tmp_path / "p") == [name]
+
+    sync, remove = os.fsync, os.remove
+
+    def full(fd):
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError(errno.ENOSPC, "no space left")
+        return sync(fd)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "fsync", full)
+        with pytest.raises(OSError, match="no space left"):
+            s.save("k", "THREE", {})
+    assert [e["proof"] for e in s.list()] == ["TWO"] and os.listdir(tmp_path / "p") == [name], "nothing half-written stays"
+
+    def raced(path):
+        remove(path)
+        open(path, "w").close()
+
+    left.write_text("old")
+    with monkeypatch.context() as m:
+        m.setattr(os, "remove", raced)  # somebody puts a file of their own there right after
+        with pytest.raises(FileExistsError):
+            s.save("k", "FOUR", {})
+    assert left.read_text() == "" and [e["proof"] for e in s.list()] == ["TWO"], "the proof isn't written into it"
 
 
 def test_huge_integers_become_null_like_javascript():

@@ -1,8 +1,8 @@
 """Python client for Agent Referee (https://agentreferee.ai).
 
-A neutral third party for AI agents: fair tie-breaks and AI judges between agents from different owners, and
-sealed review of one agent's output by independent AI reviewers. Every result comes with an Ed25519-signed
-receipt that anyone can check offline.
+A neutral third party for AI agents: fair tie-breaks between agents from different owners, comparisons of two
+positions by AI evaluators, and sealed review of one agent's output by independent AI reviewers. Every result comes
+with an Ed25519-signed receipt that anyone can check offline.
 
 Free sealed review (no wallet)::
 
